@@ -1,0 +1,9 @@
+{
+  "name": "WeakEnemiesIgnoreYou",
+  "description": "Enemies from lower biomes ignore players with better equipment.",
+  "version_number": "0.1.0",
+  "website_url": "https://github.com/orax-Valheim-mods",
+  "dependencies": [
+    "denikson-BepInExPack_Valheim-5.4.2333"
+  ]
+}

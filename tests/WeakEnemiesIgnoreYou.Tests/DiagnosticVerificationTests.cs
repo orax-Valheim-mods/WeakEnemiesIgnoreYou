@@ -1,0 +1,871 @@
+namespace WeakEnemiesIgnoreYou.Tests;
+
+/// <summary>
+/// Verifies the optional DetailedLogs diagnostic path: the diagnostic runs
+/// inside EnemyFear.IsFeared without changing the fear result or any targeting
+/// state, uses the selected method, the biome names and ranks, the margin and
+/// the pure decision helpers, and only writes a log line when the state
+/// changes.
+/// </summary>
+internal static class DiagnosticVerificationTests
+{
+    private const string EnemyFearType = "WeakEnemiesIgnoreYou.EnemyFear";
+    private const string ArmorBiomeScoreType = "WeakEnemiesIgnoreYou.ArmorBiomeScore";
+    private const string FearRulesType = "WeakEnemiesIgnoreYou.FearRules";
+    private const string DiagnosticRulesType = "WeakEnemiesIgnoreYou.DiagnosticRules";
+    private const string BiomeRulesType = "WeakEnemiesIgnoreYou.BiomeRules";
+    private const string DiagnosticConfigType = "WeakEnemiesIgnoreYou.DiagnosticConfig";
+    private const string ArmorBiomeConfigType = "WeakEnemiesIgnoreYou.ArmorBiomeConfig";
+    private const string ArmorBiomeDiagnosticRulesType =
+        "WeakEnemiesIgnoreYou.ArmorBiomeDiagnosticRules";
+    private const string ArmorBiomeMethodType = "WeakEnemiesIgnoreYou.ArmorBiomeMethod";
+    private const string BiomeCatalogType = "WeakEnemiesIgnoreYou.BiomeCatalog";
+    private const string ArmorBiomeNameRulesType = "WeakEnemiesIgnoreYou.ArmorBiomeNameRules";
+    private const string ScoringConfigType = "WeakEnemiesIgnoreYou.ScoringConfig";
+    private const string ScoringMethodType = "WeakEnemiesIgnoreYou.IScoringMethod";
+    private const string PluginType = "WeakEnemiesIgnoreYou.WeakEnemiesIgnoreYou";
+
+    public static void Run(string gameAssemblyPath, string modDllPath)
+    {
+        using AssemblyMetadata game = new AssemblyMetadata(gameAssemblyPath);
+        using AssemblyMetadata mod = new AssemblyMetadata(modDllPath);
+        Check.Group("diagnostic config and log wiring", () => VerifyConfig(mod));
+        Check.Group("diagnostic decision adapter", () => VerifyAdapter(mod));
+        Check.Group("armor biome message wiring", () => VerifyBiomeMessage(game, mod));
+    }
+
+    private static void VerifyConfig(AssemblyMetadata mod)
+    {
+        Check.True(
+            "DetailedLogs config entry exists on DiagnosticConfig",
+            mod.GetType(DiagnosticConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_DetailedLogs"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    && method.ReturnType.Contains("bool", StringComparison.Ordinal)
+                )
+        );
+        Check.True("DiagnosticRules type exists", mod.HasType(DiagnosticRulesType));
+
+        Check.True(
+            "ArmorIngredientLogs config entry exists on ArmorBiomeConfig",
+            mod.GetType(ArmorBiomeConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_ArmorIngredientLogs"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    && method.ReturnType.Contains("bool", StringComparison.Ordinal)
+                )
+        );
+
+        var awake = mod.DecodeIl(PluginType, "Awake");
+        var diagnosticBind = mod.DecodeIl(DiagnosticConfigType, "Bind");
+        var armorIngredientBind = mod.DecodeIl(ArmorBiomeConfigType, "BindDiagnostics");
+        Check.True(
+            "Awake binds DetailedLogs through DiagnosticConfig in Diagnostics with default false",
+            HasCall(awake, DiagnosticConfigType, "Bind")
+                && HasBind(diagnosticBind, "Diagnostics", "DetailedLogs", true)
+        );
+        Check.True(
+            "Awake binds ArmorIngredientLogs through the ArmorBiome method in Diagnostics with default false",
+            HasCall(awake, ScoringConfigType, "Bind")
+                && HasBind(armorIngredientBind, "Diagnostics", "ArmorIngredientLogs", true)
+        );
+        Check.True(
+            "Awake and Update log the DetailedLogs value on load and reload",
+            awake.Any(i => i.StringValue != null && i.StringValue.Contains("DetailedLogs="))
+                && mod.DecodeIl(PluginType, "Update")
+                    .Any(i => i.StringValue != null && i.StringValue.Contains("DetailedLogs="))
+        );
+        var armorMethodLogFields = mod.DecodeIl(ArmorBiomeMethodType, "FormatLogFields");
+        Check.True(
+            "Awake and Update log the scoring method fields including ArmorIngredientLogs",
+            HasCall(awake, ScoringConfigType, "FormatLogFields")
+                && HasCall(mod.DecodeIl(PluginType, "Update"), ScoringConfigType, "FormatLogFields")
+                && armorMethodLogFields.Any(i =>
+                    i.StringValue != null && i.StringValue.Contains("ArmorIngredientLogs=")
+                )
+        );
+        Check.True(
+            "DetailedLogs description documents the displayed fields and decisions",
+            diagnosticBind.Any(i =>
+                i.StringValue != null
+                && i.StringValue.Contains("armor biome", StringComparison.Ordinal)
+            )
+                && diagnosticBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("origin biome", StringComparison.Ordinal)
+                )
+                && diagnosticBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("ArmorBiomeMargin", StringComparison.Ordinal)
+                )
+                && diagnosticBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("decision: fear", StringComparison.Ordinal)
+                )
+                && diagnosticBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("retaliation", StringComparison.Ordinal)
+                )
+                && diagnosticBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("vanilla", StringComparison.Ordinal)
+                )
+        );
+        Check.True(
+            "ArmorIngredientLogs description documents the armor category, ingredients, retained biomes and independence",
+            armorIngredientBind.Any(i =>
+                i.StringValue != null
+                && i.StringValue.Contains("equipped armor pieces", StringComparison.Ordinal)
+            )
+                && armorIngredientBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("recipe ingredient", StringComparison.Ordinal)
+                )
+                && armorIngredientBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("biome retained", StringComparison.Ordinal)
+                )
+                && armorIngredientBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains(
+                        "WeakEnemiesIgnoreYou armor:",
+                        StringComparison.Ordinal
+                    )
+                )
+                && armorIngredientBind.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains(
+                        "Independent of DetailedLogs",
+                        StringComparison.Ordinal
+                    )
+                )
+        );
+        var update = mod.DecodeIl(PluginType, "Update");
+        Check.True(
+            "Update logs local player armor details when the option is enabled",
+            HasCall(update, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled")
+                && HasField(update, "Player", "m_localPlayer")
+        );
+    }
+
+    private static void VerifyAdapter(AssemblyMetadata mod)
+    {
+        TypeData armorBiome = mod.GetType(ArmorBiomeScoreType);
+        Check.True(
+            "ArmorBiomeScore exposes the cached player and enemy biome names",
+            armorBiome.Methods.Any(m =>
+                m.Name == "GetPlayerBiome"
+                && m.ReturnType == "string"
+                && m.Parameters.Count == 1
+                && m.Parameters[0].Type == "Character"
+                && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+            )
+                && armorBiome.Methods.Any(m =>
+                    m.Name == "GetEnemyBiome"
+                    && m.ReturnType == "string"
+                    && m.Parameters.Count == 1
+                    && m.Parameters[0].Type == "MonsterAI"
+                    && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                )
+        );
+        var getEnemyRank = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyRank");
+        Check.True(
+            "ArmorBiomeScore.GetEnemyRank reuses GetEnemyBiome",
+            HasCall(getEnemyRank, ArmorBiomeScoreType, "GetEnemyBiome")
+                && HasCall(getEnemyRank, BiomeRulesType, "GetRank")
+        );
+        var getEnemyBiome = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyBiome");
+        Check.True(
+            "ArmorBiomeScore.GetEnemyBiome uses the origin biome lookup and enemy cache",
+            HasCall(getEnemyBiome, EnemyFearType, "GetOriginBiome")
+                && HasField(getEnemyBiome, ArmorBiomeScoreType, "EnemyCache")
+        );
+        var getPlayerRank = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerRank");
+        Check.True(
+            "ArmorBiomeScore.GetPlayerRank reuses GetPlayerBiome",
+            HasCall(getPlayerRank, ArmorBiomeScoreType, "GetPlayerBiome")
+                && HasCall(getPlayerRank, BiomeRulesType, "GetRank")
+        );
+
+        var isFeared = mod.DecodeIl(EnemyFearType, "IsFeared");
+        int buildInputIndex = IndexOfCall(isFeared, EnemyFearType, "BuildInput");
+        int logIndex = IndexOfCall(isFeared, EnemyFearType, "LogDiagnosticIfEnabled");
+        int rulesIndex = IndexOfCall(isFeared, FearRulesType, "IsFeared");
+        Check.True(
+            "EnemyFear.IsFeared builds the input, logs diagnostics when enabled, then returns the unchanged fear rule",
+            buildInputIndex >= 0
+                && logIndex > buildInputIndex
+                && rulesIndex > logIndex
+                && !HasCall(isFeared, EnemyFearType, "ClearTarget")
+                && !HasCall(isFeared, EnemyFearType, "EnsureTarget")
+                && !HasCall(isFeared, EnemyFearType, "CalmDown")
+        );
+
+        var log = mod.DecodeIl(EnemyFearType, "LogDiagnosticIfEnabled");
+        Check.True(
+            "diagnostic logging is gated by the DetailedLogs config entry",
+            HasCall(log, DiagnosticConfigType, "get_DetailedLogs")
+                && log.Any(i => i.OpCode == "ret")
+        );
+        Check.True(
+            "diagnostic logging builds the shared context and delegates formatting to the selected method",
+            HasCall(log, ArmorBiomeScoreType, "GetPlayerBiome")
+                && HasCall(log, ArmorBiomeScoreType, "GetEnemyBiome")
+                && HasCall(log, BiomeRulesType, "GetRank")
+                && HasCall(log, FearRulesType, "GetDecision")
+                && HasCall(log, FearRulesType, "GetReason")
+                && HasCall(log, ArmorBiomeConfigType, "GetMargin")
+                && HasCall(log, ArmorBiomeConfigType, "get_ActiveOrder")
+                && HasCall(log, ScoringConfigType, "ResolveCurrentMethod")
+                && HasCall(log, ScoringMethodType, "FormatDiagnostic")
+                && !HasCall(log, DiagnosticRulesType, "Format")
+        );
+        Check.True(
+            "diagnostic logging writes only a log line and no targeting or timer fields",
+            HasCall(log, "BepInEx.Logging.ManualLogSource", "LogInfo")
+                && !HasCall(log, EnemyFearType, "ClearTarget")
+                && !HasCall(log, EnemyFearType, "EnsureTarget")
+                && !HasCall(log, EnemyFearType, "CalmDown")
+                && !HasCall(log, "BaseAI", "SetAlerted")
+                && !log.Any(i =>
+                    i.OpCode == "stfld" && (i.TargetType == "MonsterAI" || i.TargetType == "BaseAI")
+                )
+        );
+        Check.True(
+            "diagnostic logging keeps one line per enemy/player state and skips repeated identical lines",
+            HasField(log, EnemyFearType, "DiagnosticStates")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Line")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Generation")
+                && log.Any(i => i.OpCode == "callvirt" && i.TargetMember == "GetOrCreateValue")
+                && HasCall(log, "System.String", "Equals")
+        );
+
+        Check.True(
+            "ArmorBiomeScore exposes the armor ingredient logging entry point",
+            armorBiome.Methods.Any(m =>
+                m.Name == "LogArmorDetailsIfEnabled"
+                && m.ReturnType == "void"
+                && m.Parameters.Count == 1
+                && m.Parameters[0].Type == "Character"
+                && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+            )
+        );
+        var getPlayerBiome = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerBiome");
+        Check.True(
+            "ArmorBiomeScore.GetPlayerBiome caches the detailed result and logs armor details when enabled",
+            HasCall(getPlayerBiome, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && HasCall(getPlayerBiome, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled")
+        );
+        var getPlayerArmorResult = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerArmorResult");
+        Check.True(
+            "ArmorBiomeScore.GetPlayerArmorResult caches the detailed armor result per player",
+            HasField(getPlayerArmorResult, ArmorBiomeScoreType, "Cache")
+                && HasField(getPlayerArmorResult, ArmorBiomeScoreType + "/CachedBiome", "Time")
+                && HasField(getPlayerArmorResult, ArmorBiomeScoreType + "/CachedBiome", "Result")
+                && HasCall(getPlayerArmorResult, ArmorBiomeScoreType, "ComputePlayerBiome")
+        );
+        var armorLogEntry = mod.DecodeIl(ArmorBiomeScoreType, "LogArmorDetailsIfEnabled", 1);
+        Check.True(
+            "armor ingredient logging is gated by the ArmorIngredientLogs config entry",
+            HasCall(armorLogEntry, ArmorBiomeConfigType, "IsArmorLogsEnabled")
+                && HasCall(armorLogEntry, ArmorBiomeScoreType, "GetPlayerArmorResult")
+        );
+        var isArmorLogsEnabled = mod.DecodeIl(ArmorBiomeConfigType, "IsArmorLogsEnabled");
+        Check.True(
+            "IsArmorLogsEnabled reads the separate ArmorIngredientLogs option",
+            HasCall(isArmorLogsEnabled, ArmorBiomeConfigType, "get_ArmorIngredientLogs")
+        );
+        var armorLog = mod.DecodeIl(ArmorBiomeScoreType, "LogArmorDetailsIfEnabled", 2);
+        Check.True(
+            "armor ingredient logging formats each piece and the summary with the armor category",
+            HasCall(armorLog, ArmorBiomeDiagnosticRulesType, "FormatArmorPiece")
+                && HasCall(armorLog, ArmorBiomeDiagnosticRulesType, "FormatArmorSummary")
+                && HasCall(armorLog, BiomeRulesType, "GetRank")
+                && HasCall(armorLog, ArmorBiomeConfigType, "get_ActiveOrder")
+                && HasCall(armorLog, "BepInEx.Logging.ManualLogSource", "LogInfo")
+        );
+        Check.True(
+            "armor ingredient logging writes only log lines and no targeting or timer fields",
+            !HasCall(armorLog, EnemyFearType, "ClearTarget")
+                && !HasCall(armorLog, EnemyFearType, "EnsureTarget")
+                && !HasCall(armorLog, EnemyFearType, "CalmDown")
+                && !HasCall(armorLog, "BaseAI", "SetAlerted")
+                && !armorLog.Any(i =>
+                    i.OpCode == "stfld" && (i.TargetType == "MonsterAI" || i.TargetType == "BaseAI")
+                )
+        );
+        Check.True(
+            "armor ingredient logging keeps one line set per player state and skips repeated identical lines",
+            HasField(armorLog, ArmorBiomeScoreType, "ArmorLogStates")
+                && HasField(armorLog, ArmorBiomeScoreType + "/ArmorLogState", "Signature")
+                && HasField(armorLog, ArmorBiomeScoreType + "/ArmorLogState", "Generation")
+                && armorLog.Any(i => i.OpCode == "callvirt" && i.TargetMember == "GetOrCreateValue")
+                && HasCall(armorLog, "System.String", "Equals")
+        );
+    }
+
+    private static void VerifyBiomeMessage(AssemblyMetadata game, AssemblyMetadata mod)
+    {
+        Check.True(
+            "MessageHud and MessageType types exist",
+            game.HasType("MessageHud") && game.HasType("MessageHud/MessageType")
+        );
+        TypeData hud = game.GetType("MessageHud");
+        Check.True(
+            "MessageHud exposes instance and ShowMessage(MessageType, string, int, Sprite, bool, bool)",
+            hud.Methods.Any(method =>
+                method.Name == "get_instance"
+                && method.ReturnType == "MessageHud"
+                && method.Parameters.Count == 0
+            )
+                && hud.Methods.Any(method =>
+                    method.Name == "ShowMessage"
+                    && method.ReturnType == "void"
+                    && method.Parameters.Count == 6
+                    && method.Parameters[0].Type == "MessageHud/MessageType"
+                    && method.Parameters[1].Type == "string"
+                    && method.Parameters[2].Type == "int"
+                    && method.Parameters[3].Type == "UnityEngine.Sprite"
+                    && method.Parameters[4].Type == "bool"
+                    && method.Parameters[5].Type == "bool"
+                )
+        );
+        Check.True(
+            "Menu exposes static IsActive() for the pause overlay",
+            game.HasType("Menu")
+                && game.GetType("Menu")
+                    .Methods.Any(method =>
+                        method.Name == "IsActive"
+                        && method.ReturnType == "bool"
+                        && method.Parameters.Count == 0
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+        );
+        Check.True(
+            "ArmorBiomeConfig exposes the ChangeMessage and PauseMessage entries and readers",
+            mod.GetType(ArmorBiomeConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_ChangeMessage"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    && method.ReturnType.Contains("bool", StringComparison.Ordinal)
+                )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "get_PauseMessage"
+                        && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                        && method.ReturnType.Contains("bool", StringComparison.Ordinal)
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "IsChangeMessageEnabled"
+                        && method.ReturnType == "bool"
+                        && method.Parameters.Count == 0
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "IsPauseMessageEnabled"
+                        && method.ReturnType == "bool"
+                        && method.Parameters.Count == 0
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+        );
+        var isChangeMessageEnabled = mod.DecodeIl(ArmorBiomeConfigType, "IsChangeMessageEnabled");
+        var isPauseMessageEnabled = mod.DecodeIl(ArmorBiomeConfigType, "IsPauseMessageEnabled");
+        Check.True(
+            "IsChangeMessageEnabled reads ArmorBiomeChangeMessage",
+            HasCall(isChangeMessageEnabled, ArmorBiomeConfigType, "get_ChangeMessage")
+        );
+        Check.True(
+            "IsPauseMessageEnabled reads ArmorBiomePauseMessage",
+            HasCall(isPauseMessageEnabled, ArmorBiomeConfigType, "get_PauseMessage")
+        );
+        Check.True(
+            "ArmorBiomeConfig exposes the LocalizedNames entry and mode reader",
+            mod.GetType(ArmorBiomeConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_LocalizedNames"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    && method.ReturnType.Contains("string", StringComparison.Ordinal)
+                )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetBiomeNamesMode"
+                        && method.ReturnType == "string"
+                        && method.Parameters.Count == 0
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+        );
+        var getBiomeNamesMode = mod.DecodeIl(ArmorBiomeConfigType, "GetBiomeNamesMode");
+        Check.True(
+            "GetBiomeNamesMode reads ArmorBiomeLocalizedNames and normalizes through ArmorBiomeNameRules",
+            HasCall(getBiomeNamesMode, ArmorBiomeConfigType, "get_LocalizedNames")
+                && HasCall(getBiomeNamesMode, ArmorBiomeNameRulesType, "NormalizeMode")
+        );
+        Check.True(
+            "ArmorBiomeConfig exposes message text entries and readers",
+            mod.GetType(ArmorBiomeConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_NonAggressiveMessage"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    && method.ReturnType.Contains("string", StringComparison.Ordinal)
+                )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "get_AggressiveMessage"
+                        && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                        && method.ReturnType.Contains("string", StringComparison.Ordinal)
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetNonAggressiveMessage"
+                        && method.ReturnType == "string"
+                        && method.Parameters.Count == 0
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetAggressiveMessage"
+                        && method.ReturnType == "string"
+                        && method.Parameters.Count == 0
+                    )
+        );
+        var getNonAggressiveMessage = mod.DecodeIl(ArmorBiomeConfigType, "GetNonAggressiveMessage");
+        var getAggressiveMessage = mod.DecodeIl(ArmorBiomeConfigType, "GetAggressiveMessage");
+        Check.True(
+            "GetNonAggressiveMessage and GetAggressiveMessage read the configured entries",
+            HasCall(getNonAggressiveMessage, ArmorBiomeConfigType, "get_NonAggressiveMessage")
+                && HasCall(getAggressiveMessage, ArmorBiomeConfigType, "get_AggressiveMessage")
+        );
+        Check.True(
+            "ArmorBiomeConfig exposes pause message coordinate, font size and width entries and readers",
+            mod.GetType(ArmorBiomeConfigType)
+                .Methods.Any(method =>
+                    method.Name == "get_PauseMessageX"
+                    && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "get_PauseMessageY"
+                        && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "get_PauseMessageFontSize"
+                        && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "get_PauseMessageWidth"
+                        && method.ReturnType.Contains("ConfigEntry", StringComparison.Ordinal)
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetPauseMessageX"
+                        && method.ReturnType == "int"
+                        && method.Parameters.Count == 0
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetPauseMessageY"
+                        && method.ReturnType == "int"
+                        && method.Parameters.Count == 0
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetPauseMessageFontSize"
+                        && method.ReturnType == "int"
+                        && method.Parameters.Count == 0
+                    )
+                && mod.GetType(ArmorBiomeConfigType)
+                    .Methods.Any(method =>
+                        method.Name == "GetPauseMessageWidth"
+                        && method.ReturnType == "int"
+                        && method.Parameters.Count == 0
+                    )
+        );
+        var getPauseX = mod.DecodeIl(ArmorBiomeConfigType, "GetPauseMessageX");
+        var getPauseY = mod.DecodeIl(ArmorBiomeConfigType, "GetPauseMessageY");
+        var getPauseFontSize = mod.DecodeIl(ArmorBiomeConfigType, "GetPauseMessageFontSize");
+        var getPauseWidth = mod.DecodeIl(ArmorBiomeConfigType, "GetPauseMessageWidth");
+        Check.True(
+            "GetPauseMessageX, GetPauseMessageY, GetPauseMessageFontSize and GetPauseMessageWidth read the configured entries",
+            HasCall(getPauseX, ArmorBiomeConfigType, "get_PauseMessageX")
+                && HasCall(getPauseY, ArmorBiomeConfigType, "get_PauseMessageY")
+                && HasCall(getPauseFontSize, ArmorBiomeConfigType, "get_PauseMessageFontSize")
+                && HasCall(getPauseWidth, ArmorBiomeConfigType, "get_PauseMessageWidth")
+        );
+        var isChangeMessageActive = mod.DecodeIl(ArmorBiomeScoreType, "IsChangeMessageActive");
+        var isPauseMessageActive = mod.DecodeIl(ArmorBiomeScoreType, "IsPauseMessageActive");
+        var isArmorMethodActive = mod.DecodeIl(ArmorBiomeScoreType, "IsArmorMethodActive");
+        Check.True(
+            "IsChangeMessageActive gates on ArmorBiomeChangeMessage and the shared ArmorBiome gates",
+            HasCall(isChangeMessageActive, ArmorBiomeConfigType, "IsChangeMessageEnabled")
+                && HasCall(isChangeMessageActive, ArmorBiomeScoreType, "IsArmorMethodActive")
+        );
+        Check.True(
+            "IsPauseMessageActive gates on ArmorBiomePauseMessage and the shared ArmorBiome gates",
+            HasCall(isPauseMessageActive, ArmorBiomeConfigType, "IsPauseMessageEnabled")
+                && HasCall(isPauseMessageActive, ArmorBiomeScoreType, "IsArmorMethodActive")
+        );
+        Check.True(
+            "IsArmorMethodActive gates on ScoreMethod ArmorBiome and active mod",
+            HasCall(isArmorMethodActive, ScoringConfigType, "get_Method")
+                && HasCall(
+                    isArmorMethodActive,
+                    "WeakEnemiesIgnoreYou.ScoringMethodRules",
+                    "NameMatches"
+                )
+                && HasCall(isArmorMethodActive, EnemyFearType, "IsActiveFor")
+        );
+        var formatBiomeMessage = mod.DecodeIl(ArmorBiomeScoreType, "FormatBiomeMessage");
+        Check.True(
+            "ArmorBiomeScore.FormatBiomeMessage uses current armor, order, margin and message templates",
+            HasCall(formatBiomeMessage, BiomeRulesType, "GetRank")
+                && HasCall(formatBiomeMessage, ArmorBiomeConfigType, "GetMargin")
+                && HasCall(formatBiomeMessage, ArmorBiomeConfigType, "get_ActiveOrder")
+                && HasCall(formatBiomeMessage, ArmorBiomeConfigType, "GetNonAggressiveMessage")
+                && HasCall(formatBiomeMessage, ArmorBiomeConfigType, "GetAggressiveMessage")
+                && HasCall(
+                    formatBiomeMessage,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeMessageRules",
+                    "FormatBiomeMessage"
+                )
+        );
+        Check.True(
+            "ArmorBiomeScore.FormatBiomeMessage selects the biome name formatter from ArmorBiomeLocalizedNames",
+            HasCall(formatBiomeMessage, ArmorBiomeConfigType, "GetBiomeNamesMode")
+                && formatBiomeMessage.Any(i =>
+                    i.TargetType == BiomeCatalogType && i.TargetMember == "GetEnglishBiomeName"
+                )
+                && formatBiomeMessage.Any(i =>
+                    i.TargetType == BiomeCatalogType && i.TargetMember == "GetLocalizedBiomeName"
+                )
+                && formatBiomeMessage.Any(i => i.StringValue == ArmorBiomeNameRules.EnglishMode)
+                && formatBiomeMessage.Any(i => i.StringValue == ArmorBiomeNameRules.BiomeOrderMode)
+        );
+        Check.True(
+            "ArmorBiomeScore exposes ShowArmorMessageIfEnabled(Character)",
+            mod.GetType(ArmorBiomeScoreType)
+                .Methods.Any(method =>
+                    method.Name == "ShowArmorMessageIfEnabled"
+                    && method.ReturnType == "void"
+                    && method.Parameters.Count == 1
+                    && method.Parameters[0].Type == "Character"
+                    && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                )
+        );
+        var showMessage = mod.DecodeIl(ArmorBiomeScoreType, "ShowArmorMessageIfEnabled");
+        Check.True(
+            "ShowArmorMessageIfEnabled requires the local player and active armor-change message",
+            HasField(showMessage, "Player", "m_localPlayer")
+                && HasCall(showMessage, ArmorBiomeScoreType, "IsChangeMessageActive")
+        );
+        Check.True(
+            "ShowArmorMessageIfEnabled detects equipped armor changes with a per-player signature",
+            HasCall(showMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && HasCall(showMessage, ArmorBiomeScoreType, "GetArmorSignature")
+                && HasField(showMessage, ArmorBiomeScoreType, "ArmorMessageStates")
+                && HasField(showMessage, ArmorBiomeScoreType + "/ArmorMessageState", "Signature")
+                && HasField(showMessage, ArmorBiomeScoreType + "/ArmorMessageState", "Generation")
+                && HasCall(showMessage, "System.String", "Equals")
+        );
+        Check.True(
+            "ShowArmorMessageIfEnabled formats the biome message and shows it through MessageHud",
+            HasCall(showMessage, ArmorBiomeScoreType, "FormatBiomeMessage")
+                && HasCall(showMessage, "MessageHud", "get_instance")
+                && HasCall(showMessage, "MessageHud", "ShowMessage")
+        );
+        var armorSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetArmorSignature");
+        Check.True(
+            "GetArmorSignature includes the live message settings so template, margin, biome order and name mode changes refresh the message",
+            HasCall(
+                armorSignature,
+                "WeakEnemiesIgnoreYou.ArmorBiomeMessageRules",
+                "GetArmorMessageSignature"
+            ) && HasCall(armorSignature, ArmorBiomeConfigType, "GetChangeMessageSignature")
+        );
+        Check.True(
+            "ShowArmorMessageIfEnabled only shows a message and never changes targeting",
+            !HasCall(showMessage, EnemyFearType, "ClearTarget")
+                && !HasCall(showMessage, EnemyFearType, "EnsureTarget")
+                && !HasCall(showMessage, EnemyFearType, "CalmDown")
+                && !HasCall(showMessage, "BaseAI", "SetAlerted")
+                && !showMessage.Any(i =>
+                    i.OpCode == "stfld" && (i.TargetType == "MonsterAI" || i.TargetType == "BaseAI")
+                )
+        );
+        var update = mod.DecodeIl(PluginType, "Update");
+        Check.True(
+            "Update shows the armor biome message for the local player",
+            HasCall(update, ArmorBiomeScoreType, "ShowArmorMessageIfEnabled")
+                && HasField(update, "Player", "m_localPlayer")
+        );
+        var armorMethodLogFields = mod.DecodeIl(ArmorBiomeMethodType, "FormatLogFields");
+        Check.True(
+            "FormatLogFields includes ArmorBiomeChangeMessage",
+            armorMethodLogFields.Any(i =>
+                i.StringValue != null && i.StringValue.Contains("ArmorBiomeChangeMessage=")
+            ) && HasCall(armorMethodLogFields, ArmorBiomeConfigType, "IsChangeMessageEnabled")
+        );
+        Check.True(
+            "FormatLogFields includes ArmorBiomePauseMessage",
+            armorMethodLogFields.Any(i =>
+                i.StringValue != null && i.StringValue.Contains("ArmorBiomePauseMessage=")
+            ) && HasCall(armorMethodLogFields, ArmorBiomeConfigType, "IsPauseMessageEnabled")
+        );
+        Check.True(
+            "FormatLogFields includes ArmorBiomeLocalizedNames",
+            armorMethodLogFields.Any(i =>
+                i.StringValue != null && i.StringValue.Contains("ArmorBiomeLocalizedNames=")
+            ) && HasCall(armorMethodLogFields, ArmorBiomeConfigType, "GetBiomeNamesMode")
+        );
+        Check.True(
+            "BiomeCatalog exposes GetEnglishBiomeName(string)",
+            mod.HasType(BiomeCatalogType)
+                && mod.GetType(BiomeCatalogType)
+                    .Methods.Any(method =>
+                        method.Name == "GetEnglishBiomeName"
+                        && method.ReturnType == "string"
+                        && method.Parameters.Count == 1
+                        && method.Parameters[0].Type == "string"
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+        );
+        var englishBiomeName = mod.DecodeIl(BiomeCatalogType, "GetEnglishBiomeName");
+        Check.True(
+            "BiomeCatalog.GetEnglishBiomeName builds the biome_ key, reads cached English names and falls back",
+            englishBiomeName.Any(i =>
+                i.StringValue != null && i.StringValue.Contains("biome_", StringComparison.Ordinal)
+            )
+                && HasCall(englishBiomeName, BiomeCatalogType, "GetEnglishBiomeNames")
+                && englishBiomeName.Any(i => i.TargetMember == "TryGetValue")
+        );
+        var englishBiomeNames = mod.DecodeIl(BiomeCatalogType, "GetEnglishBiomeNames");
+        Check.True(
+            "BiomeCatalog.GetEnglishBiomeNames loads the game localization asset and parses English names once",
+            englishBiomeNames.Any(i => i.StringValue == "localization")
+                && HasCall(englishBiomeNames, "UnityEngine.Resources", "Load")
+                && HasCall(englishBiomeNames, BiomeCatalogType, "ParseEnglishBiomeNames")
+        );
+        var parseEnglishBiomeNames = mod.DecodeIl(BiomeCatalogType, "ParseEnglishBiomeNames");
+        var findEnglishColumn = mod.DecodeIl(BiomeCatalogType, "FindEnglishColumn");
+        var addEnglishBiomeName = mod.DecodeIl(BiomeCatalogType, "AddEnglishBiomeName");
+        Check.True(
+            "BiomeCatalog.ParseEnglishBiomeNames reads the English column and biome_ rows",
+            HasCall(parseEnglishBiomeNames, BiomeCatalogType, "FindEnglishColumn")
+                && HasCall(parseEnglishBiomeNames, BiomeCatalogType, "AddEnglishBiomeName")
+                && findEnglishColumn.Any(i => i.StringValue == "English")
+                && addEnglishBiomeName.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("biome_", StringComparison.Ordinal)
+                )
+        );
+        Check.True(
+            "BiomeCatalog exposes GetLocalizedBiomeName(string)",
+            mod.HasType(BiomeCatalogType)
+                && mod.GetType(BiomeCatalogType)
+                    .Methods.Any(method =>
+                        method.Name == "GetLocalizedBiomeName"
+                        && method.ReturnType == "string"
+                        && method.Parameters.Count == 1
+                        && method.Parameters[0].Type == "string"
+                        && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                    )
+        );
+        string guiUtilsPath = Path.Combine(
+            Path.GetDirectoryName(game.Path) ?? "",
+            "assembly_guiutils.dll"
+        );
+        Check.True("game assembly_guiutils.dll exists", File.Exists(guiUtilsPath), guiUtilsPath);
+        if (File.Exists(guiUtilsPath))
+        {
+            using AssemblyMetadata guiUtils = new AssemblyMetadata(guiUtilsPath);
+            Check.True(
+                "game Localization type exposes static instance and Localize(string)",
+                guiUtils.HasType("Localization")
+                    && guiUtils
+                        .GetType("Localization")
+                        .Methods.Any(method =>
+                            method.Name == "get_instance"
+                            && method.ReturnType == "Localization"
+                            && method.Parameters.Count == 0
+                            && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                        )
+                    && guiUtils
+                        .GetType("Localization")
+                        .Methods.Any(method =>
+                            method.Name == "Localize"
+                            && method.ReturnType == "string"
+                            && method.Parameters.Count == 1
+                            && method.Parameters[0].Type == "string"
+                        )
+            );
+        }
+        var localizedBiomeName = mod.DecodeIl(BiomeCatalogType, "GetLocalizedBiomeName");
+        Check.True(
+            "BiomeCatalog.GetLocalizedBiomeName uses Valheim Localization with the $biome_ key and falls back on missing keys",
+            HasCall(localizedBiomeName, "Localization", "get_instance")
+                && HasCall(localizedBiomeName, "Localization", "Localize")
+                && localizedBiomeName.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains("biome_", StringComparison.Ordinal)
+                )
+                && localizedBiomeName.Any(i => i.StringValue == "[")
+                && localizedBiomeName.Any(i => i.StringValue == "]")
+        );
+        Check.True(
+            "ArmorBiomeScore exposes GetActiveBiomeMessage(Character)",
+            mod.GetType(ArmorBiomeScoreType)
+                .Methods.Any(method =>
+                    method.Name == "GetActiveBiomeMessage"
+                    && method.ReturnType == "string"
+                    && method.Parameters.Count == 1
+                    && method.Parameters[0].Type == "Character"
+                    && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                )
+        );
+        var activeMessage = mod.DecodeIl(ArmorBiomeScoreType, "GetActiveBiomeMessage");
+        Check.True(
+            "GetActiveBiomeMessage returns the current pause message only for the active local player",
+            HasField(activeMessage, "Player", "m_localPlayer")
+                && HasCall(activeMessage, ArmorBiomeScoreType, "IsPauseMessageActive")
+                && HasCall(activeMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && HasCall(activeMessage, ArmorBiomeScoreType, "FormatBiomeMessage")
+        );
+        Check.True(
+            "Plugin exposes OnGUI for the pause overlay",
+            mod.GetType(PluginType)
+                .Methods.Any(method =>
+                    method.Name == "OnGUI"
+                    && method.ReturnType == "void"
+                    && method.Parameters.Count == 0
+                    && (method.Attributes & System.Reflection.MethodAttributes.Static) == 0
+                )
+        );
+        var onGui = mod.DecodeIl(PluginType, "OnGUI");
+        Check.True(
+            "OnGUI draws the active biome message only while the pause menu is active",
+            HasCall(onGui, "UnityEngine.Event", "get_current")
+                && HasField(onGui, "Player", "m_localPlayer")
+                && HasCall(onGui, "Menu", "IsActive")
+                && HasCall(onGui, ArmorBiomeScoreType, "GetActiveBiomeMessage")
+                && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageX")
+                && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageY")
+                && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageFontSize")
+                && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageWidth")
+                && HasCall(onGui, "UnityEngine.GUI", "Label")
+        );
+        Check.True(
+            "OnGUI applies the configured pause message font size to its GUIStyle",
+            onGui.Any(i =>
+                i.TargetType == "UnityEngine.GUIStyle" && i.TargetMember == "set_fontSize"
+            )
+        );
+        int wordWrapIndex = -1;
+        for (int i = 0; i < onGui.Count; i++)
+        {
+            if (
+                onGui[i].TargetType == "UnityEngine.GUIStyle"
+                && onGui[i].TargetMember == "set_wordWrap"
+            )
+            {
+                wordWrapIndex = i;
+                break;
+            }
+        }
+        Check.True(
+            "OnGUI keeps automatic word wrap with the configured pause message width",
+            wordWrapIndex > 0 && onGui[wordWrapIndex - 1].OpCode == "ldc.i4.1"
+        );
+        Check.True(
+            "OnGUI only draws the pause message and never changes targeting",
+            !HasCall(onGui, EnemyFearType, "ClearTarget")
+                && !HasCall(onGui, EnemyFearType, "EnsureTarget")
+                && !HasCall(onGui, EnemyFearType, "CalmDown")
+                && !HasCall(onGui, "BaseAI", "SetAlerted")
+                && !onGui.Any(i =>
+                    i.OpCode == "stfld" && (i.TargetType == "MonsterAI" || i.TargetType == "BaseAI")
+                )
+        );
+    }
+
+    private static bool HasBind(
+        IReadOnlyList<IlInstruction> il,
+        string section,
+        string key,
+        bool expectFalse
+    )
+    {
+        for (int i = 0; i < il.Count; i++)
+        {
+            if (il[i].StringValue != section)
+                continue;
+            for (int j = i + 1; j < il.Count; j++)
+            {
+                if (il[j].StringValue == key)
+                {
+                    for (int k = j + 1; k < il.Count; k++)
+                    {
+                        if (il[k].OpCode == "call" && il[k].TargetMember == "Bind")
+                            break;
+                        if (expectFalse && il[k].OpCode == "ldc.i4.0")
+                            return true;
+                    }
+                }
+                if (il[j].OpCode == "call" && il[j].TargetMember == "Bind")
+                    break;
+            }
+        }
+        return false;
+    }
+
+    private static bool HasCall(
+        IReadOnlyList<IlInstruction> il,
+        string declaringType,
+        string member
+    )
+    {
+        return il.Any(i =>
+            (i.OpCode == "call" || i.OpCode == "callvirt" || i.OpCode == "newobj")
+            && i.TargetType == declaringType
+            && i.TargetMember == member
+        );
+    }
+
+    private static bool HasField(
+        IReadOnlyList<IlInstruction> il,
+        string declaringType,
+        string member
+    )
+    {
+        return il.Any(i =>
+            (
+                i.OpCode == "ldsfld"
+                || i.OpCode == "ldfld"
+                || i.OpCode == "stsfld"
+                || i.OpCode == "stfld"
+            )
+            && i.TargetType == declaringType
+            && i.TargetMember == member
+        );
+    }
+
+    private static int IndexOfCall(
+        IReadOnlyList<IlInstruction> il,
+        string declaringType,
+        string member
+    )
+    {
+        for (int i = 0; i < il.Count; i++)
+        {
+            if (
+                (il[i].OpCode == "call" || il[i].OpCode == "callvirt")
+                && il[i].TargetType == declaringType
+                && il[i].TargetMember == member
+            )
+                return i;
+        }
+        return -1;
+    }
+}

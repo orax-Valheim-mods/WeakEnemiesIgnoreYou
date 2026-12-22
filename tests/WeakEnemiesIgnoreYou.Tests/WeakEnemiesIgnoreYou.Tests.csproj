@@ -1,0 +1,45 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <Import Project="../../Environment.props" Condition="Exists('../../Environment.props')" />
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net8.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AssemblyName>WeakEnemiesIgnoreYou.Tests</AssemblyName>
+    <RootNamespace>WeakEnemiesIgnoreYou.Tests</RootNamespace>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <TestBepInExCore Condition="'$(BEPINEX_PATH)' != ''">$(BEPINEX_PATH)\core\BepInEx.dll</TestBepInExCore>
+    <TestBepInExCore Condition="'$(TestBepInExCore)' == ''">C:\Users\a\AppData\Roaming\com.kesomannen.gale\valheim\profiles\dev\BepInEx\core\BepInEx.dll</TestBepInExCore>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Include="*.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/GearRules.cs" Link="GearRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FormulaRules.cs" Link="FormulaRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FormulaSlot.cs" Link="FormulaSlot.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ScoreFormulaConfig.cs" Link="ScoreFormulaConfig.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FearRules.cs" Link="FearRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/DiagnosticRules.cs" Link="DiagnosticRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ScoreFormulaDiagnosticRules.cs" Link="ScoreFormulaDiagnosticRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ArmorBiomeDiagnosticRules.cs" Link="ArmorBiomeDiagnosticRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ScoringMethodRules.cs" Link="ScoringMethodRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/CommandRules.cs" Link="CommandRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/CommandConfig.cs" Link="CommandConfig.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/LegacyConfigMigration.cs" Link="LegacyConfigMigration.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/BiomeRules.cs" Link="BiomeRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ArmorBiomeRules.cs" Link="ArmorBiomeRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ArmorBiomeMessageRules.cs" Link="ArmorBiomeMessageRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/ArmorBiomeNameRules.cs" Link="ArmorBiomeNameRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/IngredientBiomeIndex.cs" Link="IngredientBiomeIndex.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/CrownRules.cs" Link="CrownRules.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="NCalc" Version="7.7.0" />
+    <Reference Include="BepInEx">
+      <HintPath>$(TestBepInExCore)</HintPath>
+      <Private>true</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

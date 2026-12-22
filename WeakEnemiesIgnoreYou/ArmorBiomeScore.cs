@@ -1,0 +1,966 @@
+using System;
+using System.Collections.Generic;
+using System.Runtime.CompilerServices;
+using System.Text;
+using UnityEngine;
+
+namespace WeakEnemiesIgnoreYou;
+
+/// <summary>
+/// Valheim adapter for the ArmorBiome scoring method: collects the ingredient
+/// prefab names of each equipped armor recipe, resolves each ingredient to the
+/// lowest biome where it is obtained through the dynamic ingredient index,
+/// and keeps the highest biome in the configured BiomeOrder. Only equipped
+/// armor counts: the equipped items of the local player, and the replicated
+/// helmet/chest/legs/shoulder item hashes of a remote player.
+/// </summary>
+internal static class ArmorBiomeScore
+{
+    private const float CacheDuration = 0.25f;
+
+    private static readonly Dictionary<Character, CachedBiome> Cache =
+        new Dictionary<Character, CachedBiome>();
+
+    private static readonly Dictionary<MonsterAI, CachedBiome> EnemyCache =
+        new Dictionary<MonsterAI, CachedBiome>();
+
+    private static readonly ConditionalWeakTable<Player, ArmorLogState> ArmorLogStates =
+        new ConditionalWeakTable<Player, ArmorLogState>();
+
+    private static readonly ConditionalWeakTable<Player, ArmorMessageState> ArmorMessageStates =
+        new ConditionalWeakTable<Player, ArmorMessageState>();
+
+    private static IngredientBiomeIndex _index;
+    private static ObjectDB _indexDatabase;
+    private static ZNetScene _indexScene;
+    private static ZoneSystem _indexZone;
+    private static int _indexRecipeCount;
+    private static int _indexPrefabCount;
+    private static int _indexVegetationCount;
+    private static string _indexSourceSignature = "";
+    private static bool _armorLogsWereEnabled;
+    private static int _armorLogsGeneration;
+    private static bool _armorMessageWasActive;
+    private static int _armorMessageGeneration;
+
+    private struct CachedBiome
+    {
+        public float Time;
+        public string Biome;
+        public PlayerArmorResult Result;
+    }
+
+    internal sealed class PlayerArmorResult
+    {
+        public string Biome;
+        public ArmorBiomeDiagnosticRules.ArmorPieceEntry[] Pieces;
+    }
+
+    private sealed class ArmorLogState
+    {
+        public string Signature;
+        public int Generation;
+    }
+
+    private sealed class ArmorMessageState
+    {
+        public string Signature;
+        public int Generation;
+    }
+
+    /// <summary>
+    /// Returns the rank in ArmorBiomeConfig.ActiveOrder of the highest biome found in the
+    /// equipped armor recipes of the character, or -1 when there is none.
+    /// </summary>
+    public static int GetPlayerRank(Character character)
+    {
+        return BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, GetPlayerBiome(character));
+    }
+
+    /// <summary>
+    /// Returns the rank in ArmorBiomeConfig.ActiveOrder of the origin biome of the enemy,
+    /// or -1 when the origin biome is unknown or not part of the order.
+    /// </summary>
+    public static int GetEnemyRank(MonsterAI ai)
+    {
+        return BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, GetEnemyBiome(ai));
+    }
+
+    /// <summary>
+    /// Returns the origin biome of the enemy, cached briefly for the scoring
+    /// and diagnostic paths, or null when no enemy is provided.
+    /// </summary>
+    public static string GetEnemyBiome(MonsterAI ai)
+    {
+        if (ai == null)
+            return null;
+        float now = Time.time;
+        if (
+            !EnemyCache.TryGetValue(ai, out CachedBiome cached)
+            || now - cached.Time >= CacheDuration
+        )
+        {
+            cached = new CachedBiome { Time = now, Biome = EnemyFear.GetOriginBiome(ai) };
+            if (EnemyCache.Count > 256)
+                EnemyCache.Clear();
+            EnemyCache[ai] = cached;
+        }
+        return cached.Biome;
+    }
+
+    /// <summary>
+    /// Returns the highest biome found in the equipped armor recipes of the
+    /// character, or null when no armor biome is known. Used by the scoring
+    /// and diagnostic paths.
+    /// </summary>
+    public static string GetPlayerBiome(Character character)
+    {
+        if (character is not Player player)
+            return null;
+        PlayerArmorResult result = GetPlayerArmorResult(player);
+        LogArmorDetailsIfEnabled(player, result);
+        return result != null ? result.Biome : null;
+    }
+
+    /// <summary>
+    /// Logs the equipped armor ingredients and their retained biomes when the
+    /// ArmorIngredientLogs option is enabled. The method is called by Update
+    /// so equipment changes are visible without waiting for an enemy check.
+    /// </summary>
+    public static void LogArmorDetailsIfEnabled(Character character)
+    {
+        if (character is not Player player)
+            return;
+        if (!ArmorBiomeConfig.IsArmorLogsEnabled())
+        {
+            _armorLogsWereEnabled = false;
+            return;
+        }
+        LogArmorDetailsIfEnabled(player, GetPlayerArmorResult(player));
+    }
+
+    /// <summary>
+    /// Shows the on-screen message with the biomes where enemies are not
+    /// aggressive and the biomes where enemies are aggressive when
+    /// ArmorBiomeChangeMessage is enabled, ScoreMethod is ArmorBiome, the mod
+    /// is active for the local player and the equipped armor changes. Called
+    /// by Update so equipment changes are visible without waiting for an enemy
+    /// check.
+    /// </summary>
+    public static void ShowArmorMessageIfEnabled(Character character)
+    {
+        if (character is not Player player || player != Player.m_localPlayer)
+            return;
+        if (!IsChangeMessageActive(player))
+        {
+            _armorMessageWasActive = false;
+            return;
+        }
+        MessageHud hud = MessageHud.instance;
+        if (hud == null)
+            return;
+        if (!_armorMessageWasActive)
+        {
+            _armorMessageWasActive = true;
+            _armorMessageGeneration++;
+        }
+        PlayerArmorResult result = GetPlayerArmorResult(player);
+        string signature = GetArmorSignature(result);
+        ArmorMessageState state = ArmorMessageStates.GetOrCreateValue(player);
+        if (
+            state.Generation == _armorMessageGeneration
+            && string.Equals(state.Signature, signature, StringComparison.Ordinal)
+        )
+            return;
+        state.Generation = _armorMessageGeneration;
+        state.Signature = signature;
+        hud.ShowMessage(
+            MessageHud.MessageType.TopLeft,
+            FormatBiomeMessage(result),
+            0,
+            null,
+            false,
+            false
+        );
+    }
+
+    /// <summary>
+    /// Returns the on-screen ArmorBiome message for the local player when
+    /// ArmorBiomePauseMessage is enabled, ScoreMethod is ArmorBiome, the mod is
+    /// active for the player and the equipped armor is available; returns null
+    /// otherwise. Used by the pause menu overlay.
+    /// </summary>
+    public static string GetActiveBiomeMessage(Character character)
+    {
+        if (character is not Player player || player != Player.m_localPlayer)
+            return null;
+        if (!IsPauseMessageActive(player))
+            return null;
+        return FormatBiomeMessage(GetPlayerArmorResult(player));
+    }
+
+    private static bool IsChangeMessageActive(Player player)
+    {
+        if (!ArmorBiomeConfig.IsChangeMessageEnabled())
+            return false;
+        return IsArmorMethodActive(player);
+    }
+
+    private static bool IsPauseMessageActive(Player player)
+    {
+        if (!ArmorBiomeConfig.IsPauseMessageEnabled())
+            return false;
+        return IsArmorMethodActive(player);
+    }
+
+    private static bool IsArmorMethodActive(Player player)
+    {
+        string scoreMethod = ScoringConfig.Method != null ? ScoringConfig.Method.Value : null;
+        return ScoringMethodRules.NameMatches(scoreMethod, ScoringMethodRules.ArmorBiomeMethod)
+            && EnemyFear.IsActiveFor(player);
+    }
+
+    private static string FormatBiomeMessage(PlayerArmorResult result)
+    {
+        string[] order = ArmorBiomeConfig.ActiveOrder ?? Array.Empty<string>();
+        string armorBiome = result != null ? result.Biome : null;
+        int playerRank = BiomeRules.GetRank(order, armorBiome);
+        Func<string, string> localizeBiome;
+        switch (ArmorBiomeConfig.GetBiomeNamesMode())
+        {
+            case ArmorBiomeNameRules.EnglishMode:
+                localizeBiome = BiomeCatalog.GetEnglishBiomeName;
+                break;
+            case ArmorBiomeNameRules.BiomeOrderMode:
+                localizeBiome = null;
+                break;
+            default:
+                localizeBiome = BiomeCatalog.GetLocalizedBiomeName;
+                break;
+        }
+        return ArmorBiomeMessageRules.FormatBiomeMessage(
+            playerRank,
+            ArmorBiomeConfig.GetMargin(),
+            order,
+            localizeBiome,
+            ArmorBiomeConfig.GetNonAggressiveMessage(),
+            ArmorBiomeConfig.GetAggressiveMessage()
+        );
+    }
+
+    private static string GetArmorSignature(PlayerArmorResult result)
+    {
+        return ArmorBiomeMessageRules.GetArmorMessageSignature(
+            result != null ? result.Biome : null,
+            result != null ? result.Pieces : null,
+            ArmorBiomeConfig.GetChangeMessageSignature()
+        );
+    }
+
+    private static PlayerArmorResult GetPlayerArmorResult(Player player)
+    {
+        float now = Time.time;
+        if (Cache.TryGetValue(player, out CachedBiome cached) && now - cached.Time < CacheDuration)
+            return cached.Result;
+
+        PlayerArmorResult result = ComputePlayerBiome(player);
+        if (Cache.Count > 256)
+            Cache.Clear();
+        Cache[player] = new CachedBiome
+        {
+            Time = now,
+            Biome = result != null ? result.Biome : null,
+            Result = result,
+        };
+        return result;
+    }
+
+    /// <summary>
+    /// Returns the detailed equipped armor result for the console commands.
+    /// When forceRefresh is true, the cached result is recomputed immediately
+    /// so the command shows the current equipment.
+    /// </summary>
+    internal static PlayerArmorResult GetPlayerArmorReport(Player player, bool forceRefresh)
+    {
+        if (player == null)
+            return new PlayerArmorResult
+            {
+                Pieces = Array.Empty<ArmorBiomeDiagnosticRules.ArmorPieceEntry>(),
+            };
+        if (!forceRefresh)
+            return GetPlayerArmorResult(player);
+        PlayerArmorResult result = ComputePlayerBiome(player);
+        if (result == null)
+            result = new PlayerArmorResult
+            {
+                Pieces = Array.Empty<ArmorBiomeDiagnosticRules.ArmorPieceEntry>(),
+            };
+        if (Cache.Count > 256)
+            Cache.Clear();
+        Cache[player] = new CachedBiome
+        {
+            Time = Time.time,
+            Biome = result.Biome,
+            Result = result,
+        };
+        return result;
+    }
+
+    private static void LogArmorDetailsIfEnabled(Player player, PlayerArmorResult result)
+    {
+        if (!ArmorBiomeConfig.IsArmorLogsEnabled())
+        {
+            _armorLogsWereEnabled = false;
+            return;
+        }
+        if (!_armorLogsWereEnabled)
+        {
+            _armorLogsWereEnabled = true;
+            _armorLogsGeneration++;
+        }
+        ArmorBiomeDiagnosticRules.ArmorPieceEntry[] pieces =
+            result != null && result.Pieces != null
+                ? result.Pieces
+                : Array.Empty<ArmorBiomeDiagnosticRules.ArmorPieceEntry>();
+        string armorBiome = result != null ? result.Biome : null;
+        List<string> lines = new List<string>(pieces.Length + 1);
+        foreach (ArmorBiomeDiagnosticRules.ArmorPieceEntry piece in pieces)
+            lines.Add(ArmorBiomeDiagnosticRules.FormatArmorPiece(player.name, piece));
+        int rank = BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, armorBiome);
+        lines.Add(
+            ArmorBiomeDiagnosticRules.FormatArmorSummary(player.name, armorBiome, rank, pieces)
+        );
+        string signature = string.Join("\n", lines);
+        ArmorLogState state = ArmorLogStates.GetOrCreateValue(player);
+        if (
+            state.Generation == _armorLogsGeneration
+            && string.Equals(state.Signature, signature, StringComparison.Ordinal)
+        )
+            return;
+        state.Generation = _armorLogsGeneration;
+        state.Signature = signature;
+        if (WeakEnemiesIgnoreYou.Log == null)
+            return;
+        foreach (string line in lines)
+            WeakEnemiesIgnoreYou.Log.LogInfo(line);
+    }
+
+    private static PlayerArmorResult ComputePlayerBiome(Player player)
+    {
+        if (player != Player.m_localPlayer)
+            return ComputeFromZdo(player);
+
+        List<ArmorBiomeEquippedItem> equipped = new List<ArmorBiomeEquippedItem>();
+        Inventory inventory = player.GetInventory();
+        if (inventory == null)
+            return BuildArmorResult(equipped);
+        HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (ItemDrop.ItemData item in inventory.GetEquippedItems())
+        {
+            if (item == null || item.m_shared == null)
+                continue;
+            GearRules.ItemCategory category = ItemCategoryAdapter.GetCategory(
+                item.m_shared.m_itemType
+            );
+            if (category != GearRules.ItemCategory.Armor)
+                continue;
+            HashSet<string> ingredients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            CollectRecipeIngredients(item, ingredients, visited);
+            equipped.Add(
+                new ArmorBiomeEquippedItem
+                {
+                    PieceName = GetPieceName(item),
+                    Category = category,
+                    Ingredients = new List<string>(ingredients).ToArray(),
+                }
+            );
+        }
+        return BuildArmorResult(equipped);
+    }
+
+    private static PlayerArmorResult ComputeFromZdo(Player player)
+    {
+        List<ArmorBiomeEquippedItem> equipped = new List<ArmorBiomeEquippedItem>();
+        ZNetView nview = player.GetComponent<ZNetView>();
+        ZDO zdo = nview != null ? nview.GetZDO() : null;
+        ObjectDB db = ObjectDB.instance;
+        if (zdo == null || !zdo.IsValid() || db == null)
+            return BuildArmorResult(equipped);
+
+        HashSet<string> visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        AddZdoArmorIngredients(db, zdo.GetInt(ZDOVars.s_helmetItem), equipped, visited);
+        AddZdoArmorIngredients(db, zdo.GetInt(ZDOVars.s_chestItem), equipped, visited);
+        AddZdoArmorIngredients(db, zdo.GetInt(ZDOVars.s_legItem), equipped, visited);
+        AddZdoArmorIngredients(db, zdo.GetInt(ZDOVars.s_shoulderItem), equipped, visited);
+        return BuildArmorResult(equipped);
+    }
+
+    private static void AddZdoArmorIngredients(
+        ObjectDB db,
+        int hash,
+        List<ArmorBiomeEquippedItem> equipped,
+        HashSet<string> visited
+    )
+    {
+        if (hash == 0)
+            return;
+        GameObject prefab = db.GetItemPrefab(hash);
+        ItemDrop drop = prefab != null ? prefab.GetComponent<ItemDrop>() : null;
+        ItemDrop.ItemData item = drop != null ? drop.m_itemData : null;
+        if (item == null || item.m_shared == null)
+            return;
+        GearRules.ItemCategory category = ItemCategoryAdapter.GetCategory(item.m_shared.m_itemType);
+        if (category != GearRules.ItemCategory.Armor)
+            return;
+        HashSet<string> ingredients = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectRecipeIngredients(item, ingredients, visited);
+        string pieceName = ArmorBiomeRules.NormalizePrefabName(prefab.name) ?? "Unknown";
+        equipped.Add(
+            new ArmorBiomeEquippedItem
+            {
+                PieceName = pieceName,
+                Category = category,
+                Ingredients = new List<string>(ingredients).ToArray(),
+            }
+        );
+    }
+
+    private static string GetPieceName(ItemDrop.ItemData item)
+    {
+        string name = item.m_dropPrefab != null ? item.m_dropPrefab.name : null;
+        if (string.IsNullOrWhiteSpace(name))
+            name = item.m_shared != null ? item.m_shared.m_name : null;
+        return ArmorBiomeRules.NormalizePrefabName(name) ?? "Unknown";
+    }
+
+    private static void CollectRecipeIngredients(
+        ItemDrop.ItemData item,
+        HashSet<string> ingredients,
+        HashSet<string> visited
+    )
+    {
+        if (item == null || item.m_shared == null)
+            return;
+        string key = item.m_shared.m_name;
+        if (!string.IsNullOrEmpty(key) && !visited.Add(key))
+            return;
+
+        ObjectDB db = ObjectDB.instance;
+        if (db == null)
+            return;
+        Recipe recipe = db.GetRecipe(item);
+        if (recipe == null || recipe.m_resources == null)
+            return;
+        ArmorBiomeRules.AddRecipeIngredients(
+            ingredients,
+            GetRecipeRequirements(recipe.m_resources)
+        );
+    }
+
+    private static List<ArmorBiomeRecipeRequirement> GetRecipeRequirements(
+        Piece.Requirement[] resources
+    )
+    {
+        List<ArmorBiomeRecipeRequirement> requirements = new List<ArmorBiomeRecipeRequirement>();
+        if (resources == null)
+            return requirements;
+        foreach (Piece.Requirement requirement in resources)
+        {
+            if (requirement == null || requirement.m_resItem == null)
+                continue;
+            string prefabName = ArmorBiomeRules.NormalizePrefabName(requirement.m_resItem.name);
+            requirements.Add(
+                new ArmorBiomeRecipeRequirement(prefabName, requirement.m_upgraderResource)
+            );
+        }
+        return requirements;
+    }
+
+    private static PlayerArmorResult BuildArmorResult(List<ArmorBiomeEquippedItem> equipped)
+    {
+        ArmorBiomeDiagnosticRules.ArmorPieceEntry[] pieces = ArmorBiomeRules.BuildArmorPieces(
+            equipped,
+            GetIngredientIndex(),
+            ArmorBiomeConfig.ActiveOrder,
+            out string biome
+        );
+        return new PlayerArmorResult { Biome = biome, Pieces = pieces };
+    }
+
+    private static IngredientBiomeIndex GetIngredientIndex()
+    {
+        ObjectDB db = ObjectDB.instance;
+        ZNetScene scene = ZNetScene.instance;
+        ZoneSystem zone = ZoneSystem.instance;
+        if (db == null || scene == null || zone == null)
+            return null;
+        int recipeCount = db.m_recipes != null ? db.m_recipes.Count : 0;
+        int prefabCount = scene.m_prefabs != null ? scene.m_prefabs.Count : 0;
+        int vegetationCount = zone.m_vegetation != null ? zone.m_vegetation.Count : 0;
+        string sourceSignature = GetIndexSourceSignature(
+            out Smelter[] smelters,
+            out Fermenter[] fermenters,
+            out CookingStation[] stations,
+            out SpawnSystemList[] spawnLists,
+            out Plant[] plants,
+            out Beehive[] beehives
+        );
+        if (
+            _index != null
+            && ReferenceEquals(_indexDatabase, db)
+            && ReferenceEquals(_indexScene, scene)
+            && ReferenceEquals(_indexZone, zone)
+            && _indexRecipeCount == recipeCount
+            && _indexPrefabCount == prefabCount
+            && _indexVegetationCount == vegetationCount
+            && string.Equals(_indexSourceSignature, sourceSignature, StringComparison.Ordinal)
+        )
+            return _index;
+
+        _index = BuildIngredientIndex(
+            db,
+            zone,
+            smelters,
+            fermenters,
+            stations,
+            spawnLists,
+            plants,
+            beehives
+        );
+        _indexDatabase = db;
+        _indexScene = scene;
+        _indexZone = zone;
+        _indexRecipeCount = recipeCount;
+        _indexPrefabCount = prefabCount;
+        _indexVegetationCount = vegetationCount;
+        _indexSourceSignature = sourceSignature;
+        return _index;
+    }
+
+    private static string GetIndexSourceSignature(
+        out Smelter[] smelters,
+        out Fermenter[] fermenters,
+        out CookingStation[] stations,
+        out SpawnSystemList[] spawnLists,
+        out Plant[] plants,
+        out Beehive[] beehives
+    )
+    {
+        smelters = Resources.FindObjectsOfTypeAll<Smelter>();
+        fermenters = Resources.FindObjectsOfTypeAll<Fermenter>();
+        stations = Resources.FindObjectsOfTypeAll<CookingStation>();
+        spawnLists = Resources.FindObjectsOfTypeAll<SpawnSystemList>();
+        plants = Resources.FindObjectsOfTypeAll<Plant>();
+        beehives = Resources.FindObjectsOfTypeAll<Beehive>();
+        StringBuilder signature = new StringBuilder();
+        foreach (Smelter smelter in smelters)
+        {
+            if (smelter == null)
+                continue;
+            signature.Append('S');
+            if (smelter.m_conversion == null)
+                continue;
+            foreach (Smelter.ItemConversion conversion in smelter.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                signature
+                    .Append(PrefabName(conversion.m_from))
+                    .Append('>')
+                    .Append(PrefabName(conversion.m_to))
+                    .Append(';');
+            }
+        }
+        foreach (Fermenter fermenter in fermenters)
+        {
+            if (fermenter == null)
+                continue;
+            signature.Append('F');
+            if (fermenter.m_conversion == null)
+                continue;
+            foreach (Fermenter.ItemConversion conversion in fermenter.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                signature
+                    .Append(PrefabName(conversion.m_from))
+                    .Append('>')
+                    .Append(PrefabName(conversion.m_to))
+                    .Append(';');
+            }
+        }
+        foreach (CookingStation station in stations)
+        {
+            if (station == null)
+                continue;
+            signature.Append('C');
+            if (station.m_conversion == null)
+                continue;
+            foreach (CookingStation.ItemConversion conversion in station.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                signature
+                    .Append(PrefabName(conversion.m_from))
+                    .Append('>')
+                    .Append(PrefabName(conversion.m_to))
+                    .Append(';');
+            }
+        }
+        foreach (SpawnSystemList list in spawnLists)
+        {
+            if (list == null)
+                continue;
+            signature.Append('L');
+            if (list.m_spawners == null)
+                continue;
+            foreach (SpawnSystem.SpawnData spawner in list.m_spawners)
+            {
+                if (spawner == null)
+                    continue;
+                signature
+                    .Append(spawner.m_enabled ? '1' : '0')
+                    .Append(spawner.m_devDisabled ? '1' : '0')
+                    .Append((int)spawner.m_biome)
+                    .Append(':')
+                    .Append(GameObjectName(spawner.m_prefab))
+                    .Append(':')
+                    .Append(spawner.m_requiredGlobalKey ?? "")
+                    .Append(':')
+                    .Append(spawner.m_requiredPersistentEvent ?? "")
+                    .Append(';');
+            }
+        }
+        foreach (Plant plant in plants)
+        {
+            if (plant == null)
+                continue;
+            signature.Append('P').Append((int)plant.m_biome).Append(':');
+            if (plant.m_grownPrefabs == null)
+                continue;
+            foreach (GameObject grown in plant.m_grownPrefabs)
+                signature.Append(GameObjectName(grown)).Append(',');
+            signature.Append(';');
+        }
+        foreach (Beehive hive in beehives)
+        {
+            if (hive == null)
+                continue;
+            signature
+                .Append('H')
+                .Append((int)hive.m_biome)
+                .Append(':')
+                .Append(PrefabName(hive.m_honeyItem))
+                .Append(';');
+        }
+        return signature.ToString();
+    }
+
+    private static IngredientBiomeIndex BuildIngredientIndex(
+        ObjectDB db,
+        ZoneSystem zone,
+        Smelter[] smelters,
+        Fermenter[] fermenters,
+        CookingStation[] stations,
+        SpawnSystemList[] spawnLists,
+        Plant[] plants,
+        Beehive[] beehives
+    )
+    {
+        IngredientBiomeIndex index = new IngredientBiomeIndex();
+        AddRecipes(index, db);
+        AddConversions(index, smelters, fermenters, stations);
+        AddVegetation(index, zone);
+        AddSpawners(index, spawnLists);
+        AddPlants(index, plants);
+        AddBeehives(index, beehives);
+        return index;
+    }
+
+    private static void AddRecipes(IngredientBiomeIndex index, ObjectDB db)
+    {
+        if (db.m_recipes == null)
+            return;
+        foreach (Recipe recipe in db.m_recipes)
+        {
+            if (recipe == null || recipe.m_item == null || recipe.m_resources == null)
+                continue;
+            string product = PrefabName(recipe.m_item);
+            if (product == null)
+                continue;
+            ArmorBiomeRules.AddRecipeToIndex(
+                index,
+                product,
+                GetRecipeRequirements(recipe.m_resources)
+            );
+        }
+    }
+
+    private static void AddConversions(
+        IngredientBiomeIndex index,
+        Smelter[] smelters,
+        Fermenter[] fermenters,
+        CookingStation[] stations
+    )
+    {
+        foreach (Smelter smelter in smelters)
+        {
+            if (smelter == null || smelter.m_conversion == null)
+                continue;
+            foreach (Smelter.ItemConversion conversion in smelter.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                index.AddConversionSource(
+                    PrefabName(conversion.m_to),
+                    PrefabName(conversion.m_from)
+                );
+            }
+        }
+        foreach (Fermenter fermenter in fermenters)
+        {
+            if (fermenter == null || fermenter.m_conversion == null)
+                continue;
+            foreach (Fermenter.ItemConversion conversion in fermenter.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                index.AddConversionSource(
+                    PrefabName(conversion.m_to),
+                    PrefabName(conversion.m_from)
+                );
+            }
+        }
+        foreach (CookingStation station in stations)
+        {
+            if (station == null || station.m_conversion == null)
+                continue;
+            foreach (CookingStation.ItemConversion conversion in station.m_conversion)
+            {
+                if (conversion == null)
+                    continue;
+                index.AddConversionSource(
+                    PrefabName(conversion.m_to),
+                    PrefabName(conversion.m_from)
+                );
+            }
+        }
+    }
+
+    private static void AddVegetation(IngredientBiomeIndex index, ZoneSystem zone)
+    {
+        if (zone.m_vegetation == null)
+            return;
+        foreach (ZoneSystem.ZoneVegetation vegetation in zone.m_vegetation)
+        {
+            if (
+                vegetation == null
+                || !vegetation.m_enable
+                || vegetation.m_prefab == null
+                || vegetation.m_biome == Heightmap.Biome.None
+            )
+                continue;
+            AddPrefabSources(index, vegetation.m_prefab, GetBiomeNames(vegetation.m_biome));
+        }
+    }
+
+    private static void AddSpawners(IngredientBiomeIndex index, SpawnSystemList[] spawnLists)
+    {
+        foreach (SpawnSystemList list in spawnLists)
+        {
+            if (list == null || list.m_spawners == null)
+                continue;
+            foreach (SpawnSystem.SpawnData spawner in list.m_spawners)
+            {
+                if (
+                    spawner == null
+                    || !spawner.m_enabled
+                    || spawner.m_devDisabled
+                    || spawner.m_prefab == null
+                    || spawner.m_biome == Heightmap.Biome.None
+                )
+                    continue;
+                bool conditional =
+                    !string.IsNullOrEmpty(spawner.m_requiredGlobalKey)
+                    || !string.IsNullOrEmpty(spawner.m_requiredPersistentEvent);
+                if (conditional && !BiomeRules.IsSingleBiome(unchecked((uint)spawner.m_biome)))
+                    continue;
+                string[] biomeNames = GetBiomeNames(spawner.m_biome);
+                AddPrefabSources(index, spawner.m_prefab, biomeNames);
+                if (spawner.m_prefab.GetComponent<ItemDrop>() != null)
+                    index.AddDirectSources(spawner.m_prefab.name, biomeNames);
+            }
+        }
+    }
+
+    private static void AddPlants(IngredientBiomeIndex index, Plant[] plants)
+    {
+        foreach (Plant plant in plants)
+        {
+            if (
+                plant == null
+                || plant.m_biome == Heightmap.Biome.None
+                || plant.m_grownPrefabs == null
+            )
+                continue;
+            string[] biomeNames = GetBiomeNames(plant.m_biome);
+            foreach (GameObject grown in plant.m_grownPrefabs)
+                AddPrefabSources(index, grown, biomeNames);
+        }
+    }
+
+    private static void AddBeehives(IngredientBiomeIndex index, Beehive[] beehives)
+    {
+        foreach (Beehive hive in beehives)
+        {
+            if (hive == null || hive.m_biome == Heightmap.Biome.None || hive.m_honeyItem == null)
+                continue;
+            index.AddDirectSources(PrefabName(hive.m_honeyItem), GetBiomeNames(hive.m_biome));
+        }
+    }
+
+    private static void AddPrefabSources(
+        IngredientBiomeIndex index,
+        GameObject prefab,
+        string[] biomeNames
+    )
+    {
+        if (prefab == null || biomeNames == null || biomeNames.Length == 0)
+            return;
+        HashSet<string> items = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        CollectPrefabSources(prefab, items, new HashSet<int>(), 0);
+        foreach (string item in items)
+            index.AddDirectSources(item, biomeNames);
+    }
+
+    private static void CollectPrefabSources(
+        GameObject prefab,
+        HashSet<string> items,
+        HashSet<int> visited,
+        int depth
+    )
+    {
+        if (prefab == null || depth > 4 || !visited.Add(prefab.GetInstanceID()))
+            return;
+        foreach (MonoBehaviour behaviour in prefab.GetComponentsInChildren<MonoBehaviour>(true))
+        {
+            if (behaviour == null)
+                continue;
+            if (behaviour is CharacterDrop characterDrop)
+            {
+                AddCharacterDrops(characterDrop, items);
+                continue;
+            }
+            if (behaviour is Pickable pickable)
+            {
+                AddGameObjectItem(pickable.m_itemPrefab, items);
+                AddDropTableItems(pickable.m_extraDrops, items);
+                continue;
+            }
+            if (behaviour is Fish fish)
+            {
+                AddGameObjectItem(fish.m_pickupItem, items);
+                AddDropTableItems(fish.m_extraDrops, items);
+                continue;
+            }
+            if (behaviour is TreeBase treeBase)
+            {
+                AddDropTableItems(treeBase.m_dropWhenDestroyed, items);
+                if (treeBase.m_logPrefab != null)
+                    CollectPrefabSources(treeBase.m_logPrefab, items, visited, depth + 1);
+                continue;
+            }
+            if (behaviour is TreeLog treeLog)
+            {
+                AddDropTableItems(treeLog.m_dropWhenDestroyed, items);
+                continue;
+            }
+            if (behaviour is MineRock mineRock)
+            {
+                AddDropTableItems(mineRock.m_dropItems, items);
+                continue;
+            }
+            if (behaviour is MineRock5 mineRock5)
+            {
+                AddDropTableItems(mineRock5.m_dropItems, items);
+                continue;
+            }
+            if (behaviour is Destructible destructible)
+            {
+                if (destructible.m_spawnWhenDestroyed != null)
+                    CollectPrefabSources(
+                        destructible.m_spawnWhenDestroyed,
+                        items,
+                        visited,
+                        depth + 1
+                    );
+                continue;
+            }
+            if (behaviour is DropOnDestroyed dropOnDestroyed)
+            {
+                AddDropTableItems(dropOnDestroyed.m_dropWhenDestroyed, items);
+                continue;
+            }
+            if (behaviour is Container container)
+                AddDropTableItems(container.m_defaultItems, items);
+        }
+    }
+
+    private static void AddCharacterDrops(CharacterDrop characterDrop, HashSet<string> items)
+    {
+        if (characterDrop.m_drops == null)
+            return;
+        foreach (CharacterDrop.Drop drop in characterDrop.m_drops)
+        {
+            if (drop != null)
+                AddGameObjectItem(drop.m_prefab, items);
+        }
+    }
+
+    private static void AddDropTableItems(DropTable table, HashSet<string> items)
+    {
+        if (table == null || table.m_drops == null)
+            return;
+        foreach (DropTable.DropData drop in table.m_drops)
+            AddGameObjectItem(drop.m_item, items);
+    }
+
+    private static void AddGameObjectItem(GameObject prefab, HashSet<string> items)
+    {
+        if (prefab == null)
+            return;
+        string name = ArmorBiomeRules.NormalizePrefabName(prefab.name);
+        if (name != null)
+            items.Add(name);
+    }
+
+    private static string[] GetBiomeNames(Heightmap.Biome biome)
+    {
+        int raw = unchecked((int)biome);
+        if (raw <= 0)
+            return Array.Empty<string>();
+        uint mask = unchecked((uint)raw);
+        List<string> names = new List<string>();
+        while (mask != 0)
+        {
+            uint bit = mask & ~(mask - 1);
+            mask &= mask - 1;
+            string name = BiomeCatalog.GetBiomeName((Heightmap.Biome)unchecked((int)bit));
+            if (!string.IsNullOrWhiteSpace(name))
+                names.Add(name.Trim());
+        }
+        return names.ToArray();
+    }
+
+    private static string PrefabName(ItemDrop drop)
+    {
+        return drop != null ? ArmorBiomeRules.NormalizePrefabName(drop.name) : null;
+    }
+
+    private static string GameObjectName(GameObject prefab)
+    {
+        if (prefab == null)
+            return "";
+        return ArmorBiomeRules.NormalizePrefabName(prefab.name) ?? "";
+    }
+}
