@@ -11,6 +11,14 @@ as the game keeps it targeting that player.
 `ScoreMethod` in `[Scoring]` selects how the mod decides that a player is stronger. The choices are
 `ArmorBiome` (default) and `ScoreFormula`.
 
+`ScoringCacheDuration` in `[Scoring]` sets how long the mod keeps a cached scoring result before it
+reads equipment and character stats again. It applies to gear scores (`ScoreFormula`), armor biome
+results (`ArmorBiome`) and the Crown of Valheim state. The default is 1 second, shown as a 0.05 to
+10 slider; values outside the range are clamped. Equipping or unequipping an item on the local
+player refreshes the local player at once. Other changes, such as another mod that changes
+equipped items directly (`m_equipped`), enemy health or replicated remote equipment, apply after at
+most this delay. Lower values update faster and do more work.
+
 ### Armor biome method (default)
 
 With `ScoreMethod = ArmorBiome`, the mod compares biomes instead of gear scores:

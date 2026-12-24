@@ -193,10 +193,11 @@ internal static class Patches
     }
 
     /// <summary>
-    /// Signals the armor result cache after the player equips an item, so the
-    /// armor message and the armor log refresh on an armor change event.
-    /// ArmorBiomeScore accepts only the local player and armor items and
-    /// never changes targeting.
+    /// Signals the local equipment caches after the player equips an item: the
+    /// gear score cache is dropped for any item, and armor items also refresh
+    /// the armor message and the armor log on an armor change event.
+    /// ArmorBiomeScore accepts only the local player and never changes
+    /// targeting.
     /// </summary>
     [HarmonyPatch(typeof(Humanoid), "EquipItem")]
     internal static class Humanoid_EquipItem_NotifyArmorChanged
@@ -208,10 +209,11 @@ internal static class Patches
     }
 
     /// <summary>
-    /// Signals the armor result cache after the player unequips an item, so
-    /// the armor message and the armor log refresh on an armor change event.
-    /// ArmorBiomeScore accepts only the local player and armor items and
-    /// never changes targeting.
+    /// Signals the local equipment caches after the player unequips an item:
+    /// the gear score cache is dropped for any item, and armor items also
+    /// refresh the armor message and the armor log on an armor change event.
+    /// ArmorBiomeScore accepts only the local player and never changes
+    /// targeting.
     /// </summary>
     [HarmonyPatch(typeof(Humanoid), "UnequipItem")]
     internal static class Humanoid_UnequipItem_NotifyArmorChanged

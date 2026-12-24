@@ -13,8 +13,6 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class GearScore
 {
-    private const float CacheDuration = 0.25f;
-
     private static readonly Dictionary<Character, CachedScore> Cache =
         new Dictionary<Character, CachedScore>();
 
@@ -115,8 +113,21 @@ internal static class GearScore
     }
 
     /// <summary>
+    /// Drops the cached score of the character so the next Get reads the
+    /// current equipment and stats. Called by
+    /// ArmorBiomeScore.NotifyLocalArmorChanged when the local player equips or
+    /// unequips any item, so normal gear changes update the ScoreFormula
+    /// result without waiting for the scoring cache delay.
+    /// </summary>
+    public static void Invalidate(Character character)
+    {
+        if (character != null)
+            Cache.Remove(character);
+    }
+
+    /// <summary>
     /// Returns the cached equipment score of the character, recomputed at most
-    /// every CacheDuration seconds.
+    /// every ScoringConfig.GetCacheDuration seconds (default 1 s).
     /// </summary>
     public static float Get(Character character)
     {
@@ -126,7 +137,7 @@ internal static class GearScore
         float now = Time.time;
         if (
             Cache.TryGetValue(character, out CachedScore cached)
-            && now - cached.Time < CacheDuration
+            && now - cached.Time < ScoringConfig.GetCacheDuration()
         )
             return cached.Score;
 

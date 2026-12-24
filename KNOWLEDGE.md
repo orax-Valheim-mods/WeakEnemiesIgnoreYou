@@ -49,7 +49,8 @@ the Gale `dev` profile.
   `CrownRules.IsCrownPrefabName` matches the prefab name (case, outer spaces and `(Clone)` suffix
   ignored). `CrownEquipment.IsEquipped(character)` checks only equipped items: `GetEquippedItems()`
   and `ItemDrop.ItemData.m_dropPrefab.name` for the local player, the `ZDOVars.s_helmetItem` hash
-  through `ObjectDB.GetItemPrefab` for a remote player, cached 0.25 s per character. Inventory-only
+  through `ObjectDB.GetItemPrefab` for a remote player, cached for
+  `ScoringConfig.GetCacheDuration()` seconds per character (default 1 s). Inventory-only
   crowns do nothing and vanilla Crown protection is unchanged. Enabled gate audit (all behavior
   reads):
   - `Patches.BaseAI_FindEnemy_SkipFearedPlayers.Prefix`: reads `Enabled` and returns vanilla
@@ -242,7 +243,11 @@ the Gale `dev` profile.
   `ArmorBiome`, `ScoreFormula` and `NameMatches`. `ScoringConfig` binds the selector;
   `ScoringMethods.Resolve` matches names ignoring case and outer spaces and falls back to
   `ArmorBiome` for any unknown or empty value. The config bind uses `AcceptableValueList<string>`
-  for ConfigurationManager.
+  for ConfigurationManager. `ScoringConfig` also binds `ScoringCacheDuration` in `Scoring` (default
+  `1f`, `AcceptableValueRange<float>(0.05f, 10f)` for the slider) and exposes
+  `GetCacheDuration()`, which falls back to the default when the entry is absent, rejects NaN and
+  clamps manual values to the range. `ScoringConfig.FormatLogFields` starts with
+  `ScoringCacheDuration=<value>` formatted with the invariant culture.
 - Method separation: `IScoringMethod` is implemented by `ScoreFormulaMethod` and `ArmorBiomeMethod`
   and registered in `ScoringMethods.All`. Each method owns its configuration bindings, its
   `Evaluate` comparison (`ScoringEvaluation` with `PlayerStronger` and `FailureReason`) and its
@@ -336,9 +341,11 @@ the Gale `dev` profile.
   cleanly in the live Gale `dev` session (`WeakEnemiesIgnoreYou 0.1.0 loaded.` and the load line,
   without patch exception); in-game dynamic biome behavior was not exercised from the assistant
   session.
-- Caching mirrors `GearScore` for player results: `ArmorBiomeScore` caches the detailed
-  `PlayerArmorResult` (final biome and sorted piece entries) per `Character` for 0.25 s
-  (`Time.time`), clearing `Cache` above 256 entries. When the 0.25 s entry of the local player
+- Caching uses the shared scoring cache delay: `ArmorBiomeScore` caches the detailed
+  `PlayerArmorResult` (final biome and sorted piece entries) per `Character` for
+  `ScoringConfig.GetCacheDuration()` seconds (default 1 s, `Time.time`), clearing `Cache` above 256
+  entries. `GearScore.Get` and `CrownEquipment.IsEquipped` use the same configurable delay for
+  their per-character caches. When the entry of the local player
   expires, `GetPlayerArmorResult` calls `CanReuseLocalResult`: it recomputes only when the equipped
   armor signature (`GetEquipmentSignature`, an allocation-free FNV hash over equipped armor item
   type, piece prefab name and shared name read from `Inventory.GetAllItems()`), the `ActiveOrder`
@@ -347,11 +354,13 @@ the Gale `dev` profile.
   item)` invalidates that entry immediately and increments `_localArmorVersion` when the local
   player equips or unequips an armor item (`ItemCategoryAdapter.GetCategory` is `Armor`); it is
   called by Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem`, the game methods
-  that change the equipped items. Non-armor items are ignored. The same method drops the local
-  player entry from `CrownEquipment` (`CrownEquipment.Invalidate(character)`) so a Crown of Valheim
-  equip or unequip changes the active mod state immediately, and calls
-  `ArmorBiomeScore.RequestLocalArmorRefresh()` to mark the armor message and the armor log for one
-  refresh on the next `Update`.
+  that change the equipped items. For any local equipped or unequipped item, including weapons, it
+  drops the local player entry from `GearScore` (`GearScore.Invalidate(player)`) so ScoreFormula
+  gear changes apply immediately. Non-armor items then stop there. For armor items, the same method
+  drops the local player entry from `CrownEquipment` (`CrownEquipment.Invalidate(character)`) so a
+  Crown of Valheim equip or unequip changes the active mod state immediately, and calls
+  `ArmorBiomeScore.RequestLocalArmorRefresh()` to clear cached armor results and mark the armor
+  message and the armor log for one refresh on the next `Update`.
 - The enemy origin biome string is cached once per `MonsterAI` in `EnemyCache`
   (`ConditionalWeakTable<MonsterAI, string>`) with no time limit, because the replicated
   ZDO `spawnpoint` key and its biome are fixed for the enemy lifetime and the entry disappears with
@@ -364,15 +373,18 @@ the Gale `dev` profile.
   `Humanoid.EquipItem`/`UnequipItem` bypasses `NotifyLocalArmorChanged`: the armor message and log
   stay unchanged until the next event (armor change, config reload or setting change, local player
   spawn, biome order change or plugin startup), while the scoring path still detects the change on
-  its next 0.25 s `CanReuseLocalResult` check. The same bypass also delays a Crown of Valheim
-  active-state change until the next event; the scoring path's `CrownEquipment` 0.25 s cache still
-  refreshes on its own.
+  its next cache check, at most `ScoringCacheDuration` seconds later (default 1 s) through
+  `CanReuseLocalResult`, `GearScore.Get` and `CrownEquipment.IsEquipped`. The same bypass also
+  delays a Crown of Valheim active-state change until the next event; the scoring path's
+  `CrownEquipment` cache refreshes on its own after the same delay.
 - `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
   `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
   `GetPlayerRank` and `GetEnemyRank` delegate to those biome getters and return
   `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so changing `BiomeOrder` or the
-  equipped armor takes effect after at most 0.25 s (equipped armor changes are detected
-  immediately for the message and the log through `_localArmorVersion`).
+  equipped armor takes effect after at most `ScoringCacheDuration` seconds (default 1 s); equipped
+  armor changes are detected immediately for the message and the log through
+  `_localArmorVersion`, and `RequestLocalArmorRefresh` clears cached armor results on armor,
+  config, player-spawn and biome-order events so new settings apply on the refresh.
 - `FearRules.Input` is method-agnostic: the adapters fill `PlayerStronger` and
   `ScoringFailureReason`; `FearRules.ShouldFear` keeps the shared gates (enabled, living non-tamed
   non-boss hostile player target, player not wearing `HelmetCrownofValheim`) and returns
@@ -702,7 +714,7 @@ the Gale `dev` profile.
   `FormatScores`. It only reads state and prints; it never changes targeting.
 - `ArmorBiomeScore.GetPlayerArmorReport(Player player, bool forceRefresh)` returns the internal
   `PlayerArmorResult` (final biome and sorted piece entries); `forceRefresh=true` recomputes with
-  `ComputePlayerBiome` and stores the result in the 0.25 s cache immediately so the command shows
+  `ComputePlayerBiome` and stores the result in the scoring cache immediately so the command shows
   the current equipment; `forceRefresh=false` reuses `GetPlayerArmorResult`. A null player returns
   an empty result.
 
@@ -1882,11 +1894,13 @@ targeting.
   value, a message template or the `ActiveOrder` array reference changes.
   `LogArmorDetailsIfEnabled` entry point uses the same pattern with `ArmorLogState` (`Generation`,
   `ArmorVersion`, `Order`).
-- `NotifyLocalArmorChanged(character, item)` increments `_localArmorVersion`, removes the local
-  player entry from `ArmorBiomeScore.Cache`, calls `CrownEquipment.Invalidate(player)` so the next
-  `IsActiveFor` reads the current Crown of Valheim state instead of the 0.25 s cache, and requests
-  the pending refresh. The two Harmony postfixes on `Humanoid.EquipItem` and
-  `Humanoid.UnequipItem` call it; it ignores remote players, non-armor items and null items. The
+- `NotifyLocalArmorChanged(character, item)` returns for remote players. For the local player it
+  removes the local entry from `GearScore` (`GearScore.Invalidate(player)`) for any equipped or
+  unequipped item, including weapons and null items. For armor items it also increments
+  `_localArmorVersion`, removes the local player entry from `ArmorBiomeScore.Cache`, calls
+  `CrownEquipment.Invalidate(player)` so the next `IsActiveFor` reads the current Crown of Valheim
+  state instead of the scoring cache, and requests the pending refresh. Non-armor items then stop.
+  The two Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem` call it. The
   `Player.SetLocalPlayer` postfix requests the same pending refresh so a world load or plugin
   reload shows the message once, and the config event handlers do the same when `Enabled`,
   `ScoreMethod`, the message options or another mod setting changes in memory.
@@ -1957,3 +1971,17 @@ targeting.
   North`) without reopening the menu, confirming that the pending refresh updates the pause cache
   while paused. The four equipped pieces, player health and the profile config file (byte for byte)
   were restored, and Valheim was closed.
+- Live check of `ScoringCacheDuration` (2026-12-24 23:57, world `test1`, Debug DLL `77e78adf...`):
+  `LogOutput.log` shows `WeakEnemiesIgnoreYou 0.1.0 loaded.` with no patch exception, the load line
+  contains `ScoringCacheDuration=1`, and the first load added `ScoringCacheDuration = 1` to the
+  profile config. In game, editing the profile config from 1 to 0.25 logged `Configuration
+  reloaded... ScoringCacheDuration=0.25` within the 1 s config poll. Editing it from 0.25 to 0.01
+  clamped it to `ScoringCacheDuration=0.05` in both the reload log and the saved config value,
+  confirming the 0.05 to 10 runtime clamp. The pause overlay still showed the cached biome message
+  (`Non-aggressive biomes: Meadows, Black Forest` / `Aggressive biomes: Swamp, Mountain, Plains,
+  Mistlands, Ashlands, Deep North`) after the cache-clear change. Restoring the profile config
+  removed the new key, and the still-running session kept the previous in-memory value after the
+  reload; the restored config is byte for byte identical and Valheim was closed. The actual 1 s
+  cache expiry timing during combat, the `ScoreFormula` and `CrownEquipment` cache delays in game,
+  and the ConfigurationManager slider rendering were not observed (binding, range, call sites and
+  clamping are covered by the IL tests).

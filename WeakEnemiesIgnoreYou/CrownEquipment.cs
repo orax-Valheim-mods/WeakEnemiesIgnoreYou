@@ -11,8 +11,6 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class CrownEquipment
 {
-    private const float CacheDuration = 0.25f;
-
     private static readonly Dictionary<Character, CachedCrown> Cache =
         new Dictionary<Character, CachedCrown>();
 
@@ -24,7 +22,8 @@ internal static class CrownEquipment
 
     /// <summary>
     /// Returns true when the character is a player wearing
-    /// HelmetCrownofValheim. The result is cached for a quarter second.
+    /// HelmetCrownofValheim. The result is cached for
+    /// ScoringConfig.GetCacheDuration seconds (default 1 s).
     /// </summary>
     public static bool IsEquipped(Character character)
     {
@@ -33,7 +32,7 @@ internal static class CrownEquipment
         float now = Time.time;
         if (
             Cache.TryGetValue(character, out CachedCrown cached)
-            && now - cached.Time < CacheDuration
+            && now - cached.Time < ScoringConfig.GetCacheDuration()
         )
             return cached.Equipped;
 
@@ -49,7 +48,7 @@ internal static class CrownEquipment
     /// call reads the current equipment. Called by
     /// ArmorBiomeScore.NotifyLocalArmorChanged so equipping or unequipping
     /// the Crown of Valheim updates the mod active state without waiting for
-    /// the 0.25 s cache.
+    /// the scoring cache delay.
     /// </summary>
     public static void Invalidate(Character character)
     {

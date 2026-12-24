@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text.RegularExpressions;
@@ -439,6 +440,93 @@ internal static class ProfileVerificationTests
                 && scoringMethodRulesCctor.Any(i =>
                     i.StringValue == ScoringMethodRules.ArmorBiomeMethod
                 )
+        );
+        Check.True(
+            "ScoringConfig binds ScoringCacheDuration in Scoring with default 1 second and a 0.05 to 10 second range",
+            HasBindInSection(scoringBindIl, "ScoringCacheDuration", "Scoring")
+                && GetConfigFloatDefault(scoringBindIl, "ScoringCacheDuration") == 1.0
+                && HasConfigFloatRange(scoringBindIl, "ScoringCacheDuration", 0.05, 10.0)
+        );
+        string scoringCacheDescription = string.Join(
+            " ",
+            scoringBindIl.Select(i => i.StringValue).Where(value => value != null)
+        );
+        Check.True(
+            "ScoringCacheDuration description documents the caches, default, range and direct equipment changes",
+            scoringCacheDescription.Contains("gear scores (ScoreFormula)", StringComparison.Ordinal)
+                && scoringCacheDescription.Contains(
+                    "armor biome results (ArmorBiome)",
+                    StringComparison.Ordinal
+                )
+                && scoringCacheDescription.Contains(
+                    "Crown of Valheim state",
+                    StringComparison.Ordinal
+                )
+                && scoringCacheDescription.Contains("Default 1", StringComparison.Ordinal)
+                && scoringCacheDescription.Contains("0.05 to 10", StringComparison.Ordinal)
+                && scoringCacheDescription.Contains(
+                    "another mod changing equipped items directly",
+                    StringComparison.Ordinal
+                )
+        );
+        var getCacheDuration = mod.DecodeIl(ScoringConfigType, "GetCacheDuration");
+        Check.True(
+            "ScoringConfig.GetCacheDuration falls back to the default, rejects NaN and clamps to the range",
+            HasCall(getCacheDuration, "System.Single", "IsNaN")
+                && HasCall(getCacheDuration, ScoringConfigType, "get_CacheDuration")
+                && getCacheDuration.Any(i =>
+                    i.FloatValue.HasValue && Math.Abs(i.FloatValue.Value - 1.0) < 1e-6
+                )
+                && getCacheDuration.Any(i =>
+                    i.FloatValue.HasValue && Math.Abs(i.FloatValue.Value - 0.05) < 1e-6
+                )
+                && getCacheDuration.Any(i =>
+                    i.FloatValue.HasValue && Math.Abs(i.FloatValue.Value - 10.0) < 1e-6
+                )
+        );
+        var scoringLogFields = mod.DecodeIl(ScoringConfigType, "FormatLogFields");
+        Check.True(
+            "ScoringConfig.FormatLogFields includes ScoringCacheDuration",
+            scoringLogFields.Any(i =>
+                i.StringValue != null && i.StringValue.Contains("ScoringCacheDuration=")
+            ) && HasCall(scoringLogFields, ScoringConfigType, "GetCacheDuration")
+        );
+        const string GearScoreType = "WeakEnemiesIgnoreYou.GearScore";
+        const string CrownEquipmentType = "WeakEnemiesIgnoreYou.CrownEquipment";
+        const string ArmorBiomeScoreType = "WeakEnemiesIgnoreYou.ArmorBiomeScore";
+        var getArmorResult = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerArmorResult");
+        Check.True(
+            "ArmorBiomeScore.GetPlayerArmorResult uses the configurable scoring cache duration",
+            HasCall(getArmorResult, ScoringConfigType, "GetCacheDuration")
+        );
+        var gearScoreGet = mod.DecodeIl(GearScoreType, "Get");
+        Check.True(
+            "GearScore.Get uses the configurable scoring cache duration",
+            HasCall(gearScoreGet, ScoringConfigType, "GetCacheDuration")
+        );
+        var gearScoreInvalidate = mod.DecodeIl(GearScoreType, "Invalidate");
+        Check.True(
+            "GearScore.Invalidate removes the character from the score cache",
+            HasStaticField(gearScoreInvalidate, GearScoreType, "Cache")
+                && gearScoreInvalidate.Any(i =>
+                    i.OpCode == "callvirt" && i.TargetMember == "Remove"
+                )
+        );
+        var crownIsEquipped = mod.DecodeIl(CrownEquipmentType, "IsEquipped");
+        Check.True(
+            "CrownEquipment.IsEquipped uses the configurable scoring cache duration",
+            HasCall(crownIsEquipped, ScoringConfigType, "GetCacheDuration")
+        );
+        var notifyArmorChanged = mod.DecodeIl(ArmorBiomeScoreType, "NotifyLocalArmorChanged");
+        Check.True(
+            "NotifyLocalArmorChanged invalidates the local gear score for any equipped or unequipped item",
+            HasCall(notifyArmorChanged, GearScoreType, "Invalidate")
+        );
+        var requestArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "RequestLocalArmorRefresh");
+        Check.True(
+            "RequestLocalArmorRefresh clears cached armor results so new settings apply on the refresh",
+            HasStaticField(requestArmorRefresh, ArmorBiomeScoreType, "Cache")
+                && requestArmorRefresh.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Clear")
         );
         Check.Equal<int?>(
             "ArmorBiomeConfig binds ArmorBiomeMargin in the Scoring section with default 2",
@@ -1485,11 +1573,15 @@ internal static class ProfileVerificationTests
                 latestLoadLog.Contains($"{ExpectedName} {ExpectedVersion} loaded.")
             );
             Check.True(
-                "log shows the loaded plugin read Enabled, ExcludeBosses, ExcludeDungeons, DetailedLogs, ScoreMethod, ArmorIngredientLogs and CommandName",
+                "log shows the loaded plugin read Enabled, ExcludeBosses, ExcludeDungeons, DetailedLogs, ScoreMethod, ScoringCacheDuration, ArmorIngredientLogs and CommandName",
                 Regex.IsMatch(
                     latestLoadLog,
                     @"Enabled=(True|False), ExcludeBosses=(True|False), ExcludeDungeons=(True|False), DetailedLogs=(True|False), ScoreMethod=(ScoreFormula|ArmorBiome),"
                 )
+                    && Regex.IsMatch(
+                        latestLoadLog,
+                        @"ScoreMethod=(ScoreFormula|ArmorBiome), ScoringCacheDuration=[0-9]+(\.[0-9]+)?,"
+                    )
                     && Regex.IsMatch(latestLoadLog, @", ArmorIngredientLogs=(True|False)")
                     && Regex.IsMatch(latestLoadLog, @", CommandName=[^\r\n]*")
             );
@@ -1548,6 +1640,26 @@ internal static class ProfileVerificationTests
                 && margin <= 10
         );
         string[] lines = File.ReadAllLines(configPath);
+        if (!IsConfigKeyInSection(lines, "Scoring", "ScoringCacheDuration"))
+        {
+            Check.Info(
+                "Profile config predates ScoringCacheDuration; the next plugin load adds the default 1 second entry."
+            );
+        }
+        else
+        {
+            Check.True(
+                "profile ScoringCacheDuration is a number from 0.05 to 10 seconds",
+                float.TryParse(
+                    GetConfigValue(values, "ScoringCacheDuration"),
+                    NumberStyles.Float,
+                    CultureInfo.InvariantCulture,
+                    out float cacheDuration
+                )
+                    && cacheDuration >= 0.05f
+                    && cacheDuration <= 10f
+            );
+        }
         Check.True(
             "profile puts BiomeOrder and AcceptedBiomes in the Biomes section",
             IsConfigKeyInSection(lines, "Biomes", "BiomeOrder")
@@ -1841,6 +1953,76 @@ internal static class ProfileVerificationTests
             }
         }
         return false;
+    }
+
+    private static double? GetConfigFloatDefault(IReadOnlyList<IlInstruction> il, string key)
+    {
+        for (int i = 0; i < il.Count; i++)
+        {
+            if (il[i].StringValue != key)
+                continue;
+            for (int j = i + 1; j < Math.Min(il.Count, i + 7); j++)
+            {
+                if (
+                    il[j].FloatValue.HasValue
+                    && (
+                        il[j].OpCode.StartsWith("ldc.r4", StringComparison.Ordinal)
+                        || il[j].OpCode.StartsWith("ldc.r8", StringComparison.Ordinal)
+                    )
+                )
+                    return il[j].FloatValue;
+                if (il[j].OpCode == "call" || il[j].OpCode == "callvirt")
+                    break;
+            }
+        }
+        return null;
+    }
+
+    private static bool HasConfigFloatRange(
+        IReadOnlyList<IlInstruction> il,
+        string key,
+        double min,
+        double max
+    )
+    {
+        for (int i = 0; i < il.Count; i++)
+        {
+            if (il[i].StringValue != key)
+                continue;
+            List<double> floats = new List<double>();
+            for (int j = i + 1; j < Math.Min(il.Count, i + 16); j++)
+            {
+                if (il[j].OpCode == "call" || il[j].OpCode == "callvirt")
+                    break;
+                if (il[j].FloatValue.HasValue)
+                    floats.Add(il[j].FloatValue.Value);
+                if (
+                    il[j].OpCode == "newobj"
+                    && il[j].TargetType != null
+                    && il[j]
+                        .TargetType.StartsWith(
+                            "BepInEx.Configuration.AcceptableValueRange",
+                            StringComparison.Ordinal
+                        )
+                )
+                    return floats.Any(value => Math.Abs(value - min) < 1e-6)
+                        && floats.Any(value => Math.Abs(value - max) < 1e-6);
+            }
+        }
+        return false;
+    }
+
+    private static bool HasStaticField(
+        IReadOnlyList<IlInstruction> il,
+        string declaringType,
+        string member
+    )
+    {
+        return il.Any(i =>
+            (i.OpCode == "ldsfld" || i.OpCode == "stsfld")
+            && i.TargetType == declaringType
+            && i.TargetMember == member
+        );
     }
 
     private static string GetConfigStringDefault(IReadOnlyList<IlInstruction> il, string key)

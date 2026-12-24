@@ -16,7 +16,6 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class ArmorBiomeScore
 {
-    private const float CacheDuration = 0.25f;
     private const float IndexRefreshInterval = 5f;
 
     private static readonly Dictionary<Character, CachedBiome> Cache =
@@ -267,9 +266,10 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Invalidates the cached armor result and the cached crown state of the
-    /// local player when an armor piece is equipped or unequipped, and marks
-    /// the armor message and the armor log for one refresh on the next Update.
+    /// Invalidates the cached gear score of the local player whenever any
+    /// item is equipped or unequipped. For armor items it also invalidates
+    /// the cached armor result and the cached crown state, and marks the
+    /// armor message and the armor log for one refresh on the next Update.
     /// Called by the Humanoid equip and unequip patches. Never changes
     /// targeting.
     /// </summary>
@@ -277,6 +277,7 @@ internal static class ArmorBiomeScore
     {
         if (character is not Player player || player != Player.m_localPlayer)
             return;
+        GearScore.Invalidate(player);
         if (
             item == null
             || item.m_shared == null
@@ -291,14 +292,17 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Marks the local armor message and the armor log for one refresh checked
-    /// by the next Update. Called by the armor change and local player spawn
-    /// hooks, the config reload and setting change events, the biome catalog
-    /// refresh and plugin startup. This is the only way the message is
-    /// scheduled, so no activation or settings check runs every frame.
+    /// Clears the cached armor results and marks the local armor message and
+    /// the armor log for one refresh checked by the next Update. Called by the
+    /// armor change and local player spawn hooks, the config reload and
+    /// setting change events, the biome catalog refresh and plugin startup.
+    /// This is the only way the message is scheduled, so no activation or
+    /// settings check runs every frame, and new settings or orders are read
+    /// on the refresh instead of waiting for the scoring cache delay.
     /// </summary>
     public static void RequestLocalArmorRefresh()
     {
+        Cache.Clear();
         _localArmorRefreshPending = true;
     }
 
@@ -378,7 +382,7 @@ internal static class ArmorBiomeScore
         float now = Time.time;
         if (Cache.TryGetValue(player, out CachedBiome cached))
         {
-            if (now - cached.Time < CacheDuration)
+            if (now - cached.Time < ScoringConfig.GetCacheDuration())
                 return cached.Result;
             if (player == Player.m_localPlayer && CanReuseLocalResult(player, cached))
             {

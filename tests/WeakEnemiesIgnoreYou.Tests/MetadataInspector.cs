@@ -61,7 +61,8 @@ internal sealed record IlInstruction(
     int? IntValue = null,
     string StringValue = null,
     string TargetType = null,
-    string TargetMember = null
+    string TargetMember = null,
+    double? FloatValue = null
 );
 
 /// <summary>
@@ -518,6 +519,7 @@ internal sealed class AssemblyMetadata : IDisposable
             string targetType = null;
             string targetMember = null;
             string operand = "";
+            double? floatValue = null;
             switch (op.OperandType)
             {
                 case OperandType.InlineNone:
@@ -570,6 +572,7 @@ internal sealed class AssemblyMetadata : IDisposable
                 {
                     float value = BitConverter.ToSingle(il, position);
                     position += 4;
+                    floatValue = value;
                     operand = value.ToString(CultureInfo.InvariantCulture);
                     break;
                 }
@@ -577,6 +580,7 @@ internal sealed class AssemblyMetadata : IDisposable
                 {
                     double value = BitConverter.ToDouble(il, position);
                     position += 8;
+                    floatValue = value;
                     operand = value.ToString(CultureInfo.InvariantCulture);
                     break;
                 }
@@ -672,7 +676,8 @@ internal sealed class AssemblyMetadata : IDisposable
                     intValue,
                     stringValue,
                     targetType,
-                    targetMember
+                    targetMember,
+                    floatValue
                 )
             );
         }
