@@ -336,7 +336,8 @@ internal static class ArmorBiomeConfig
     /// message template or BiomeOrder changes the signature so the
     /// armor-change message is shown again with the new content. The joined
     /// string is cached and rebuilt only when a raw setting value changes, so
-    /// the per-frame message check does not allocate.
+    /// an event-driven message check does not allocate when the settings are
+    /// unchanged.
     /// </summary>
     public static string GetChangeMessageSignature()
     {
@@ -468,7 +469,7 @@ internal static class ArmorBiomeConfig
             )
         )
         {
-            ActiveOrder = order;
+            ActiveOrder = ReuseEqualOrder(ActiveOrder, order);
             return acceptedBiomesChanged;
         }
         if (
@@ -480,11 +481,29 @@ internal static class ArmorBiomeConfig
             )
         )
             fallbackOrder = SplitDefaultOrder();
-        ActiveOrder = fallbackOrder;
+        ActiveOrder = ReuseEqualOrder(ActiveOrder, fallbackOrder);
         WeakEnemiesIgnoreYou.Log?.LogWarning(
             $"Invalid BiomeOrder: {error} Falling back to the default order."
         );
         return acceptedBiomesChanged;
+    }
+
+    /// <summary>
+    /// Returns the current order array when the parsed order has the same
+    /// entries, so a config reload that does not change BiomeOrder keeps the
+    /// ActiveOrder reference and the cached armor result and message settings
+    /// signature stay reusable. Returns the new array when the order changed.
+    /// </summary>
+    private static string[] ReuseEqualOrder(string[] current, string[] next)
+    {
+        if (current == null || next == null || current.Length != next.Length)
+            return next;
+        for (int i = 0; i < current.Length; i++)
+        {
+            if (!string.Equals(current[i], next[i], StringComparison.Ordinal))
+                return next;
+        }
+        return current;
     }
 
     /// <summary>

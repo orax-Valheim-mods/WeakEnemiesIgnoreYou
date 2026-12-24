@@ -20,6 +20,7 @@ internal static class DiagnosticVerificationTests
     private const string ArmorBiomeDiagnosticRulesType =
         "WeakEnemiesIgnoreYou.ArmorBiomeDiagnosticRules";
     private const string ArmorBiomeMethodType = "WeakEnemiesIgnoreYou.ArmorBiomeMethod";
+    private const string CrownEquipmentType = "WeakEnemiesIgnoreYou.CrownEquipment";
     private const string BiomeCatalogType = "WeakEnemiesIgnoreYou.BiomeCatalog";
     private const string ArmorBiomeNameRulesType = "WeakEnemiesIgnoreYou.ArmorBiomeNameRules";
     private const string ScoringConfigType = "WeakEnemiesIgnoreYou.ScoringConfig";
@@ -144,8 +145,9 @@ internal static class DiagnosticVerificationTests
         );
         var update = mod.DecodeIl(PluginType, "Update");
         Check.True(
-            "Update logs local player armor details when the option is enabled",
-            HasCall(update, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled")
+            "Update logs local player armor details only after a pending armor refresh",
+            HasCall(update, ArmorBiomeScoreType, "ConsumeLocalArmorRefresh")
+                && HasCall(update, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled")
                 && HasField(update, "Player", "m_localPlayer")
         );
     }
@@ -288,6 +290,51 @@ internal static class DiagnosticVerificationTests
                 && HasField(notifyArmorChanged, ArmorBiomeScoreType, "_localArmorVersion")
                 && HasField(notifyArmorChanged, ArmorBiomeScoreType, "Cache")
                 && notifyArmorChanged.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Remove")
+        );
+        Check.True(
+            "NotifyLocalArmorChanged invalidates the crown cache and requests one armor refresh",
+            HasCall(notifyArmorChanged, CrownEquipmentType, "Invalidate")
+                && HasCall(notifyArmorChanged, ArmorBiomeScoreType, "RequestLocalArmorRefresh")
+        );
+        Check.True(
+            "ArmorBiomeScore exposes event-driven refresh request and consume methods",
+            armorBiome.Methods.Any(m =>
+                m.Name == "RequestLocalArmorRefresh"
+                && m.ReturnType == "void"
+                && m.Parameters.Count == 0
+                && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+            )
+                && armorBiome.Methods.Any(m =>
+                    m.Name == "ConsumeLocalArmorRefresh"
+                    && m.ReturnType == "bool"
+                    && m.Parameters.Count == 0
+                    && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                )
+        );
+        var requestArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "RequestLocalArmorRefresh");
+        Check.True(
+            "RequestLocalArmorRefresh sets the pending flag",
+            requestArmorRefresh.Any(i =>
+                i.OpCode == "stsfld"
+                && i.TargetType == ArmorBiomeScoreType
+                && i.TargetMember == "_localArmorRefreshPending"
+            )
+        );
+        var consumeArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "ConsumeLocalArmorRefresh");
+        Check.True(
+            "ConsumeLocalArmorRefresh reads and clears the pending flag",
+            HasField(consumeArmorRefresh, ArmorBiomeScoreType, "_localArmorRefreshPending")
+                && consumeArmorRefresh.Any(i =>
+                    i.OpCode == "stsfld"
+                    && i.TargetType == ArmorBiomeScoreType
+                    && i.TargetMember == "_localArmorRefreshPending"
+                )
+        );
+        var crownInvalidate = mod.DecodeIl(CrownEquipmentType, "Invalidate");
+        Check.True(
+            "CrownEquipment.Invalidate removes the character from the crown cache",
+            HasField(crownInvalidate, CrownEquipmentType, "Cache")
+                && crownInvalidate.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Remove")
         );
         var armorLogEntry = mod.DecodeIl(ArmorBiomeScoreType, "LogArmorDetailsIfEnabled", 1);
         Check.True(
@@ -602,6 +649,10 @@ internal static class DiagnosticVerificationTests
                 && HasCall(showMessage, ArmorBiomeScoreType, "IsChangeMessageActive")
         );
         Check.True(
+            "ShowArmorMessageIfEnabled retries on the next Update when MessageHud is not ready",
+            HasCall(showMessage, ArmorBiomeScoreType, "RequestLocalArmorRefresh")
+        );
+        Check.True(
             "ShowArmorMessageIfEnabled detects equipped armor changes with a per-player signature",
             HasCall(showMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
                 && HasCall(showMessage, ArmorBiomeScoreType, "GetArmorSignature")
@@ -652,9 +703,38 @@ internal static class DiagnosticVerificationTests
         );
         var update = mod.DecodeIl(PluginType, "Update");
         Check.True(
-            "Update shows the armor biome message for the local player",
-            HasCall(update, ArmorBiomeScoreType, "ShowArmorMessageIfEnabled")
+            "Update runs the armor biome message only after a pending armor refresh",
+            HasCall(update, ArmorBiomeScoreType, "ConsumeLocalArmorRefresh")
+                && HasCall(update, ArmorBiomeScoreType, "ShowArmorMessageIfEnabled")
+                && HasCall(update, ArmorBiomeScoreType, "RefreshPauseMessage")
                 && HasField(update, "Player", "m_localPlayer")
+                && !HasCall(update, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && !HasCall(update, ArmorBiomeScoreType, "GetActiveBiomeMessage")
+        );
+        int consumeRefreshIndex = IndexOfCall(
+            update,
+            ArmorBiomeScoreType,
+            "ConsumeLocalArmorRefresh"
+        );
+        int logArmorIndex = IndexOfCall(update, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled");
+        int showArmorIndex = IndexOfCall(update, ArmorBiomeScoreType, "ShowArmorMessageIfEnabled");
+        int pauseRefreshIndex = IndexOfCall(update, ArmorBiomeScoreType, "RefreshPauseMessage");
+        Check.True(
+            "Update checks the pending armor refresh before the armor log, message and pause message",
+            consumeRefreshIndex >= 0
+                && logArmorIndex > consumeRefreshIndex
+                && showArmorIndex > consumeRefreshIndex
+                && pauseRefreshIndex > consumeRefreshIndex
+        );
+        bool hasPendingSkipBranch = false;
+        for (int i = consumeRefreshIndex + 1; i >= 0 && i < update.Count && i < logArmorIndex; i++)
+        {
+            if (update[i].OpCode.StartsWith("brfalse", StringComparison.Ordinal))
+                hasPendingSkipBranch = true;
+        }
+        Check.True(
+            "Update skips the armor log and message when the pending flag is false",
+            consumeRefreshIndex >= 0 && hasPendingSkipBranch
         );
         var armorMethodLogFields = mod.DecodeIl(ArmorBiomeMethodType, "FormatLogFields");
         Check.True(
@@ -788,6 +868,36 @@ internal static class DiagnosticVerificationTests
                 && HasCall(activeMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
                 && HasCall(activeMessage, ArmorBiomeScoreType, "FormatBiomeMessage")
         );
+        var refreshPause = mod.DecodeIl(ArmorBiomeScoreType, "RefreshPauseMessage");
+        Check.True(
+            "RefreshPauseMessage recomputes and stores the pause message through GetActiveBiomeMessage",
+            HasCall(refreshPause, ArmorBiomeScoreType, "GetActiveBiomeMessage")
+                && refreshPause.Any(i =>
+                    i.OpCode == "stsfld"
+                    && i.TargetType == ArmorBiomeScoreType
+                    && i.TargetMember == "_pauseBiomeMessage"
+                )
+        );
+        Check.True(
+            "ArmorBiomeScore exposes GetCachedBiomeMessage(Character)",
+            mod.GetType(ArmorBiomeScoreType)
+                .Methods.Any(method =>
+                    method.Name == "GetCachedBiomeMessage"
+                    && method.ReturnType == "string"
+                    && method.Parameters.Count == 1
+                    && method.Parameters[0].Type == "Character"
+                    && (method.Attributes & System.Reflection.MethodAttributes.Static) != 0
+                )
+        );
+        var cachedMessage = mod.DecodeIl(ArmorBiomeScoreType, "GetCachedBiomeMessage");
+        Check.True(
+            "GetCachedBiomeMessage returns the cached pause text for the local player without recomputing it",
+            HasField(cachedMessage, "Player", "m_localPlayer")
+                && HasField(cachedMessage, ArmorBiomeScoreType, "_pauseBiomeMessage")
+                && !HasCall(cachedMessage, ArmorBiomeScoreType, "IsPauseMessageActive")
+                && !HasCall(cachedMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && !HasCall(cachedMessage, ArmorBiomeScoreType, "FormatBiomeMessage")
+        );
         Check.True(
             "Plugin exposes OnGUI for the pause overlay",
             mod.GetType(PluginType)
@@ -800,11 +910,14 @@ internal static class DiagnosticVerificationTests
         );
         var onGui = mod.DecodeIl(PluginType, "OnGUI");
         Check.True(
-            "OnGUI draws the active biome message only while the pause menu is active",
+            "OnGUI draws the cached biome message only while the pause menu is active",
             HasCall(onGui, "UnityEngine.Event", "get_current")
                 && HasField(onGui, "Player", "m_localPlayer")
                 && HasCall(onGui, "Menu", "IsActive")
-                && HasCall(onGui, ArmorBiomeScoreType, "GetActiveBiomeMessage")
+                && HasCall(onGui, ArmorBiomeScoreType, "GetCachedBiomeMessage")
+                && !HasCall(onGui, ArmorBiomeScoreType, "GetActiveBiomeMessage")
+                && !HasCall(onGui, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && !HasCall(onGui, ArmorBiomeScoreType, "IsPauseMessageActive")
                 && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageX")
                 && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageY")
                 && HasCall(onGui, ArmorBiomeConfigType, "GetPauseMessageFontSize")

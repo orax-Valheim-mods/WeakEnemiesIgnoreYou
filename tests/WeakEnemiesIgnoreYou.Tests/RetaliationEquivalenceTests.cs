@@ -150,8 +150,9 @@ internal static class RetaliationEquivalenceTests
             .ToArray();
         Check.True(
             "zero-damage hits cannot reach the mod: no patch on ApplyDamage, RPC_Damage or BaseAI.OnDamaged",
-            patchTargets.Length == 6
+            patchTargets.Length == 7
                 && patchTargets.Contains("MonsterAI.OnDamaged")
+                && patchTargets.Contains("Player.SetLocalPlayer")
                 && !patchTargets.Contains("Character.ApplyDamage")
                 && !patchTargets.Contains("Character.RPC_Damage")
                 && !patchTargets.Contains("BaseAI.OnDamaged")

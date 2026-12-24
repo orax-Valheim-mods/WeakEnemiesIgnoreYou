@@ -87,7 +87,10 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         EnemyFear.Initialize();
         _harmony = new Harmony(PluginGUID);
         _harmony.PatchAll();
+        Config.SettingChanged += OnConfigSettingChanged;
+        Config.ConfigReloaded += OnConfigReloaded;
         _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+        ArmorBiomeScore.RequestLocalArmorRefresh();
         Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
         Log.LogInfo(
             $"Enabled={Enabled.Value}, ExcludeBosses={ExcludeBosses.Value}, "
@@ -124,6 +127,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
                     if (ArmorBiomeConfig.ReloadBiomeOrder(BiomeCatalog.GetKnownBiomeNames()))
                         _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
                     ConsoleCommands.Refresh();
+                    ArmorBiomeScore.RequestLocalArmorRefresh();
                     Log.LogInfo(
                         $"Configuration reloaded. Enabled={Enabled.Value}, ExcludeBosses={ExcludeBosses.Value}, "
                             + $"ExcludeDungeons={ExcludeDungeons.Value}, "
@@ -143,16 +147,34 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         if (Time.unscaledTime >= _nextBiomeRefreshTime)
         {
             _nextBiomeRefreshTime = Time.unscaledTime + BiomeRefreshInterval;
+            string[] orderBefore = ArmorBiomeConfig.ActiveOrder;
             if (
                 ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged(
                     BiomeCatalog.GetKnownBiomeNames()
                 )
             )
                 _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+            if (!ReferenceEquals(orderBefore, ArmorBiomeConfig.ActiveOrder))
+                ArmorBiomeScore.RequestLocalArmorRefresh();
         }
 
-        ArmorBiomeScore.LogArmorDetailsIfEnabled(Player.m_localPlayer);
-        ArmorBiomeScore.ShowArmorMessageIfEnabled(Player.m_localPlayer);
+        if (ArmorBiomeScore.ConsumeLocalArmorRefresh())
+        {
+            Player player = Player.m_localPlayer;
+            ArmorBiomeScore.LogArmorDetailsIfEnabled(player);
+            ArmorBiomeScore.ShowArmorMessageIfEnabled(player);
+            ArmorBiomeScore.RefreshPauseMessage(player);
+        }
+    }
+
+    private void OnConfigSettingChanged(object sender, SettingChangedEventArgs e)
+    {
+        ArmorBiomeScore.RequestLocalArmorRefresh();
+    }
+
+    private void OnConfigReloaded(object sender, EventArgs e)
+    {
+        ArmorBiomeScore.RequestLocalArmorRefresh();
     }
 
     private void OnGUI()
@@ -162,7 +184,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         Player player = Player.m_localPlayer;
         if (player == null || !Menu.IsActive())
             return;
-        string message = ArmorBiomeScore.GetActiveBiomeMessage(player);
+        string message = ArmorBiomeScore.GetCachedBiomeMessage(player);
         if (message == null)
             return;
         int fontSize = ArmorBiomeConfig.GetPauseMessageFontSize();
@@ -209,6 +231,8 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
 
     private void OnDestroy()
     {
+        Config.SettingChanged -= OnConfigSettingChanged;
+        Config.ConfigReloaded -= OnConfigReloaded;
         ConsoleCommands.UnregisterAll();
         _harmony?.UnpatchSelf();
     }

@@ -194,9 +194,9 @@ internal static class Patches
 
     /// <summary>
     /// Signals the armor result cache after the player equips an item, so the
-    /// armor message and the armor log refresh on an armor change instead of
-    /// reading the armor result every frame. ArmorBiomeScore accepts only the
-    /// local player and armor items and never changes targeting.
+    /// armor message and the armor log refresh on an armor change event.
+    /// ArmorBiomeScore accepts only the local player and armor items and
+    /// never changes targeting.
     /// </summary>
     [HarmonyPatch(typeof(Humanoid), "EquipItem")]
     internal static class Humanoid_EquipItem_NotifyArmorChanged
@@ -209,9 +209,9 @@ internal static class Patches
 
     /// <summary>
     /// Signals the armor result cache after the player unequips an item, so
-    /// the armor message and the armor log refresh on an armor change instead
-    /// of reading the armor result every frame. ArmorBiomeScore accepts only
-    /// the local player and armor items and never changes targeting.
+    /// the armor message and the armor log refresh on an armor change event.
+    /// ArmorBiomeScore accepts only the local player and armor items and
+    /// never changes targeting.
     /// </summary>
     [HarmonyPatch(typeof(Humanoid), "UnequipItem")]
     internal static class Humanoid_UnequipItem_NotifyArmorChanged
@@ -219,6 +219,20 @@ internal static class Patches
         private static void Postfix(Humanoid __instance, ItemDrop.ItemData item)
         {
             ArmorBiomeScore.NotifyLocalArmorChanged(__instance, item);
+        }
+    }
+
+    /// <summary>
+    /// Requests one armor message and armor log refresh when the local player
+    /// is set, so a world load or a plugin reload checks the armor state once
+    /// without polling the message every frame. Never changes targeting.
+    /// </summary>
+    [HarmonyPatch(typeof(Player), "SetLocalPlayer")]
+    internal static class Player_SetLocalPlayer_RequestArmorRefresh
+    {
+        private static void Postfix()
+        {
+            ArmorBiomeScore.RequestLocalArmorRefresh();
         }
     }
 }

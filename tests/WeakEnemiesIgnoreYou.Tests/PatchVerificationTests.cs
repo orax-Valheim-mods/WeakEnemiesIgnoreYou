@@ -678,13 +678,14 @@ internal static class PatchVerificationTests
             "MonsterAI.DoAttack",
             "MonsterAI.OnDamaged",
             "MonsterAI.UpdateTarget",
+            "Player.SetLocalPlayer",
         };
         string[] actual = patches
             .Select(p => $"{p.DeclaringType}.{p.MethodName}")
             .OrderBy(name => name)
             .ToArray();
         Check.Equal(
-            "mod DLL declares exactly the six expected HarmonyPatch targets",
+            "mod DLL declares exactly the seven expected HarmonyPatch targets",
             string.Join(", ", expected),
             string.Join(", ", actual)
         );
@@ -795,6 +796,8 @@ internal static class PatchVerificationTests
             "WeakEnemiesIgnoreYou.Patches/Humanoid_EquipItem_NotifyArmorChanged";
         const string UnequipItemPatch =
             "WeakEnemiesIgnoreYou.Patches/Humanoid_UnequipItem_NotifyArmorChanged";
+        const string SetLocalPlayerPatch =
+            "WeakEnemiesIgnoreYou.Patches/Player_SetLocalPlayer_RequestArmorRefresh";
         const string EnemyFearType = "WeakEnemiesIgnoreYou.EnemyFear";
         const string GearScoreType = "WeakEnemiesIgnoreYou.GearScore";
         const string FearRulesType = "WeakEnemiesIgnoreYou.FearRules";
@@ -823,6 +826,7 @@ internal static class PatchVerificationTests
                 (DoAttackPatch, "Postfix"),
                 (EquipItemPatch, "Postfix"),
                 (UnequipItemPatch, "Postfix"),
+                (SetLocalPlayerPatch, "Postfix"),
             }
         )
         {
@@ -847,6 +851,13 @@ internal static class PatchVerificationTests
                 && !HasCall(equipPostfix, EnemyFearType, "EnsureTarget")
                 && !HasCall(unequipPostfix, EnemyFearType, "ClearTarget")
                 && !HasCall(unequipPostfix, EnemyFearType, "EnsureTarget")
+        );
+        var setLocalPlayerPostfix = mod.DecodeIl(SetLocalPlayerPatch, "Postfix");
+        Check.True(
+            "Player.SetLocalPlayer postfix requests one armor refresh and never changes targeting",
+            HasCall(setLocalPlayerPostfix, ArmorBiomeScoreType, "RequestLocalArmorRefresh")
+                && !HasCall(setLocalPlayerPostfix, EnemyFearType, "ClearTarget")
+                && !HasCall(setLocalPlayerPostfix, EnemyFearType, "EnsureTarget")
         );
 
         var findPrefix = mod.DecodeIl(FindEnemyPatch, "Prefix");

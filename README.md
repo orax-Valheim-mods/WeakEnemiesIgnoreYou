@@ -40,7 +40,10 @@ message when the equipped armor changes (`ArmorBiomeChangeMessage`, enabled by d
 same message while the pause menu is open (`ArmorBiomePauseMessage`, enabled by default). Both
 list the biomes where enemies are not aggressive and the biomes where enemies are aggressive.
 `ArmorBiomeLocalizedNames` selects the biome names in these messages: `Localized` (default),
-`English` or `BiomeOrder`.
+`English` or `BiomeOrder`. The armor-change message is checked only after an armor change, a
+config reload, a change of the mod state (enabled, score method or Crown of Valheim) or the local
+player spawn; the game does not check it every frame. The pause-menu overlay draws the text cached
+by the same events while the pause menu is open.
 
 ### Score formula
 

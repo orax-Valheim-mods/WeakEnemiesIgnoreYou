@@ -44,6 +44,8 @@ internal static class ArmorBiomeScore
     private static bool _armorMessageWasActive;
     private static int _armorMessageGeneration;
     private static int _localArmorVersion;
+    private static bool _localArmorRefreshPending;
+    private static string _pauseBiomeMessage;
     private static float _nextIndexRefreshTime;
 
     private struct CachedBiome
@@ -75,7 +77,6 @@ internal static class ArmorBiomeScore
         public string Signature;
         public int Generation;
         public int ArmorVersion;
-        public PlayerArmorResult Result;
         public string SettingsSignature;
     }
 
@@ -134,10 +135,12 @@ internal static class ArmorBiomeScore
 
     /// <summary>
     /// Logs the equipped armor ingredients and their retained biomes when the
-    /// ArmorIngredientLogs option is enabled. The method is called by Update
-    /// so equipment changes are visible without waiting for an enemy check.
-    /// The armor result is read only after the armor changed, the option was
-    /// enabled again or the biome order changed.
+    /// ArmorIngredientLogs option is enabled. The method is called by the
+    /// pending refresh in Update after an armor change, a config reload or
+    /// setting change, a local player spawn, a biome order change or plugin
+    /// startup, and by GetPlayerBiome for calculated players. The armor
+    /// result is read only after the armor changed, the option was enabled
+    /// again or the biome order changed.
     /// </summary>
     public static void LogArmorDetailsIfEnabled(Character character)
     {
@@ -170,8 +173,9 @@ internal static class ArmorBiomeScore
     /// aggressive and the biomes where enemies are aggressive when
     /// ArmorBiomeChangeMessage is enabled, ScoreMethod is ArmorBiome, the mod
     /// is active for the local player and the equipped armor changes. Called
-    /// by Update so equipment changes are visible without waiting for an enemy
-    /// check.
+    /// by the pending refresh in Update on armor changes, config reloads and
+    /// setting changes, local player spawns, biome order changes and plugin
+    /// startup, so it is not checked every frame.
     /// </summary>
     public static void ShowArmorMessageIfEnabled(Character character)
     {
@@ -184,7 +188,10 @@ internal static class ArmorBiomeScore
         }
         MessageHud hud = MessageHud.instance;
         if (hud == null)
+        {
+            RequestLocalArmorRefresh();
             return;
+        }
         if (!_armorMessageWasActive)
         {
             _armorMessageWasActive = true;
@@ -205,7 +212,6 @@ internal static class ArmorBiomeScore
             && string.Equals(state.Signature, signature, StringComparison.Ordinal);
         state.Generation = _armorMessageGeneration;
         state.Signature = signature;
-        state.Result = result;
         state.SettingsSignature = settingsSignature;
         state.ArmorVersion = _localArmorVersion;
         if (unchanged)
@@ -224,7 +230,9 @@ internal static class ArmorBiomeScore
     /// Returns the on-screen ArmorBiome message for the local player when
     /// ArmorBiomePauseMessage is enabled, ScoreMethod is ArmorBiome, the mod is
     /// active for the player and the equipped armor is available; returns null
-    /// otherwise. Used by the pause menu overlay.
+    /// otherwise. Called by RefreshPauseMessage on armor, config, mod-state,
+    /// player-spawn and biome-order events so the pause overlay does not
+    /// recompute the message on every OnGUI repaint.
     /// </summary>
     public static string GetActiveBiomeMessage(Character character)
     {
@@ -236,10 +244,34 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Invalidates the cached armor result of the local player when an armor
-    /// piece is equipped or unequipped, and marks the armor message and the
-    /// armor log for a refresh on the next Update. Called by the Humanoid
-    /// equip and unequip patches. Never changes targeting.
+    /// Recomputes and stores the pause-menu biome message for the local player.
+    /// Called by the pending refresh in Update only after an event, so OnGUI
+    /// draws the cached text without checking the pause activation or reading
+    /// the armor result on each repaint.
+    /// </summary>
+    public static void RefreshPauseMessage(Character character)
+    {
+        _pauseBiomeMessage = GetActiveBiomeMessage(character);
+    }
+
+    /// <summary>
+    /// Returns the pause-menu biome message computed by the last event-driven
+    /// refresh for the local player, or null when there is none or the
+    /// character is not the local player. OnGUI reads this cached string.
+    /// </summary>
+    public static string GetCachedBiomeMessage(Character character)
+    {
+        if (character is not Player player || player != Player.m_localPlayer)
+            return null;
+        return _pauseBiomeMessage;
+    }
+
+    /// <summary>
+    /// Invalidates the cached armor result and the cached crown state of the
+    /// local player when an armor piece is equipped or unequipped, and marks
+    /// the armor message and the armor log for one refresh on the next Update.
+    /// Called by the Humanoid equip and unequip patches. Never changes
+    /// targeting.
     /// </summary>
     public static void NotifyLocalArmorChanged(Character character, ItemDrop.ItemData item)
     {
@@ -254,6 +286,33 @@ internal static class ArmorBiomeScore
             return;
         _localArmorVersion++;
         Cache.Remove(player);
+        CrownEquipment.Invalidate(player);
+        RequestLocalArmorRefresh();
+    }
+
+    /// <summary>
+    /// Marks the local armor message and the armor log for one refresh checked
+    /// by the next Update. Called by the armor change and local player spawn
+    /// hooks, the config reload and setting change events, the biome catalog
+    /// refresh and plugin startup. This is the only way the message is
+    /// scheduled, so no activation or settings check runs every frame.
+    /// </summary>
+    public static void RequestLocalArmorRefresh()
+    {
+        _localArmorRefreshPending = true;
+    }
+
+    /// <summary>
+    /// Returns true once after RequestLocalArmorRefresh and clears the pending
+    /// flag. Update then runs the armor message and the armor log check once
+    /// for all events received since the previous frame.
+    /// </summary>
+    public static bool ConsumeLocalArmorRefresh()
+    {
+        if (!_localArmorRefreshPending)
+            return false;
+        _localArmorRefreshPending = false;
+        return true;
     }
 
     private static bool IsChangeMessageActive(Player player)

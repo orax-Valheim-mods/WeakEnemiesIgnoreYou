@@ -76,8 +76,9 @@ the Gale `dev` profile.
     `Player.GetAllPlayers()` and returns true at the first non-crowned player.
   - `WeakEnemiesIgnoreYou.Awake`/`Update` read `Enabled.Value` only to print config load/reload
     logs; that output is identical to `Enabled=false` and does not change behavior. The mod declares
-    six Harmony patches: the four fear and retaliation patches plus the `Humanoid.EquipItem` and
-    `Humanoid.UnequipItem` postfixes that only notify armor changes.
+    seven Harmony patches: the four fear and retaliation patches plus the `Humanoid.EquipItem` and
+    `Humanoid.UnequipItem` postfixes that only notify armor changes and the `Player.SetLocalPlayer`
+    postfix that only requests one armor refresh.
 - Equal or stronger enemies are not feared and keep the vanilla attack behavior.
 - Excluded bosses and excluded dungeon enemies stay aggressive: when `ExcludeBosses` is true, a boss
   never fears a player; when `ExcludeDungeons` is true (default), an enemy inside a loaded Valheim
@@ -346,7 +347,11 @@ the Gale `dev` profile.
   item)` invalidates that entry immediately and increments `_localArmorVersion` when the local
   player equips or unequips an armor item (`ItemCategoryAdapter.GetCategory` is `Armor`); it is
   called by Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem`, the game methods
-  that change the equipped items. Non-armor items are ignored.
+  that change the equipped items. Non-armor items are ignored. The same method drops the local
+  player entry from `CrownEquipment` (`CrownEquipment.Invalidate(character)`) so a Crown of Valheim
+  equip or unequip changes the active mod state immediately, and calls
+  `ArmorBiomeScore.RequestLocalArmorRefresh()` to mark the armor message and the armor log for one
+  refresh on the next `Update`.
 - The enemy origin biome string is cached once per `MonsterAI` in `EnemyCache`
   (`ConditionalWeakTable<MonsterAI, string>`) with no time limit, because the replicated
   ZDO `spawnpoint` key and its biome are fixed for the enemy lifetime and the entry disappears with
@@ -357,8 +362,11 @@ the Gale `dev` profile.
   `spawnpoint` key with `ZDO.GetVec3(hash, out value)`.
 - A mod that writes `ItemDrop.ItemData.m_equipped` directly instead of calling
   `Humanoid.EquipItem`/`UnequipItem` bypasses `NotifyLocalArmorChanged`: the armor message and log
-  stay unchanged until the next vanilla equip or unequip, while the scoring path still detects the
-  change on its next 0.25 s `CanReuseLocalResult` check.
+  stay unchanged until the next event (armor change, config reload or setting change, local player
+  spawn, biome order change or plugin startup), while the scoring path still detects the change on
+  its next 0.25 s `CanReuseLocalResult` check. The same bypass also delays a Crown of Valheim
+  active-state change until the next event; the scoring path's `CrownEquipment` 0.25 s cache still
+  refreshes on its own.
 - `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
   `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
   `GetPlayerRank` and `GetEnemyRank` delegate to those biome getters and return
@@ -408,12 +416,15 @@ the Gale `dev` profile.
 - `Diagnostics/ArmorIngredientLogs` (false by default, independent of `DetailedLogs`) is an optional
   diagnostic to verify dynamic ingredient resolution. `ArmorBiomeConfig.BindDiagnostics` binds it
   and `ArmorBiomeConfig.IsArmorLogsEnabled` reads it.
-  `ArmorBiomeScore.LogArmorDetailsIfEnabled(Character)` is called every frame by plugin `Update` for
-  `Player.m_localPlayer` and by `GetPlayerBiome` for calculated players. The one-argument entry
-  point returns at once when the option is false/absent. When it is enabled, it returns without
-  reading the armor result while the `ArmorLogState` generation, the local `_localArmorVersion` and
-  the `ActiveOrder` array reference are unchanged; an armor change, a biome order change or
-  enabling the option triggers the log check. Otherwise it uses the cached `PlayerArmorResult` and
+  `ArmorBiomeScore.LogArmorDetailsIfEnabled(Character)` is called for `Player.m_localPlayer` by the
+  pending refresh in plugin `Update` after an armor change, a config reload or setting change, the
+  local player spawn, a biome order change or plugin startup, and by `GetPlayerBiome` for
+  calculated players. `Update` only reads the pending flag each frame
+  (`ConsumeLocalArmorRefresh`); it does not check the log option or the armor state while the flag
+  is false. The one-argument entry point returns at once when the option is false/absent. When it
+  is enabled, it returns without reading the armor result while the `ArmorLogState` generation, the
+  local `_localArmorVersion` and the `ActiveOrder` array reference are unchanged; an armor change,
+  a biome order change, a config reload or enabling the option triggers the log check. Otherwise it uses the cached `PlayerArmorResult` and
   formats one line per equipped piece with `ArmorBiomeDiagnosticRules.FormatArmorPiece` and one
   summary line with `ArmorBiomeDiagnosticRules.FormatArmorSummary`, both using the
   `WeakEnemiesIgnoreYou armor: ` prefix (`ArmorBiomeDiagnosticRules.Prefix`). The piece line is
@@ -497,17 +508,25 @@ the Gale `dev` profile.
   `BiomeCatalog.GetLocalizedBiomeName` for mode `Localized` (from
   `ArmorBiomeConfig.GetBiomeNamesMode()`), reads the two message text templates through
   `GetNonAggressiveMessage`/`GetAggressiveMessage`, and calls the six-argument
-  `ArmorBiomeMessageRules.FormatBiomeMessage`. `ShowArmorMessageIfEnabled(Character)` is called
-  every frame by `Plugin.Update(Player.m_localPlayer)`; it returns unless the character is the local
-  player, resets and returns when `IsChangeMessageActive(player)` is false, returns when
-  `MessageHud.instance` is null, and increments a generation when becoming active so the current
-  state is shown once after enabling. It keeps per-player `Signature`, `Generation`, `ArmorVersion`,
-  `Result` and `SettingsSignature` in `ArmorMessageStates`
-  (`ConditionalWeakTable<Player, ArmorMessageState>`). The frame check compares the generation, the
-  local `_localArmorVersion` (incremented by `NotifyLocalArmorChanged` after an armor equip or
-  unequip) and the cached `ArmorBiomeConfig.GetChangeMessageSignature()` reference, and returns
-  before calling `GetPlayerArmorResult` when all three are unchanged. Only an armor change, an
-  activation transition or a message setting change reads the cached `GetPlayerArmorResult`, builds
+  `ArmorBiomeMessageRules.FormatBiomeMessage`. `ShowArmorMessageIfEnabled(Character)` is called by
+  the pending refresh in `Plugin.Update` only after `ArmorBiomeScore.RequestLocalArmorRefresh()`
+  marked an event: an armor equip or unequip (`NotifyLocalArmorChanged`), a config reload or
+  setting change (`Config.ConfigReloaded`, `Config.SettingChanged` and the reload block in
+  `Update`), a local player spawn (`Player.SetLocalPlayer` postfix), a biome order change after the
+  5 s biome catalog poll or plugin startup (`Awake`). `Update` only reads
+  `ConsumeLocalArmorRefresh()` each frame and does not check activation or settings while it is
+  false. It returns unless the character is the local player, resets and returns when
+  `IsChangeMessageActive(player)` is false, requests the pending refresh again and returns when
+  `MessageHud.instance` is null (so the event retries on the next Update instead of being dropped),
+  and increments a generation when becoming active so the current state is shown once after
+  enabling. It keeps per-player `Signature`, `Generation`, `ArmorVersion` and `SettingsSignature` in
+  `ArmorMessageStates`
+  (`ConditionalWeakTable<Player, ArmorMessageState>`). On an event, the check compares the
+  generation, the local `_localArmorVersion` (incremented by `NotifyLocalArmorChanged` after an
+  armor equip or unequip) and the cached `ArmorBiomeConfig.GetChangeMessageSignature()` reference,
+  and returns before calling `GetPlayerArmorResult` when all three are unchanged. Only an armor
+  change, an activation transition or a message setting change reads the cached
+  `GetPlayerArmorResult`, builds
   a signature from the final biome, sorted piece names and biomes, and `GetChangeMessageSignature()`
   (margin, biome name mode, both templates and active `BiomeOrder`) through pure
   `ArmorBiomeMessageRules.GetArmorMessageSignature` (`GetArmorSignature`), skips equal
@@ -516,9 +535,12 @@ the Gale `dev` profile.
   `MessageHud.instance.ShowMessage(MessageHud.MessageType.TopLeft, message, 0, null, false, false)`.
   `GetActiveBiomeMessage(Character)` returns null unless the character is the local player and
   `IsPauseMessageActive(player)` is true, otherwise returns
-  `FormatBiomeMessage(GetPlayerArmorResult(player))`. `Plugin.OnGUI()` draws this message with
-  `GUI.Label` on `EventType.Repaint` while `Player.m_localPlayer` exists and static
-  `Menu.IsActive()` is true. It places it at `GetPauseMessageX()`/`GetPauseMessageY()` with width
+  `FormatBiomeMessage(GetPlayerArmorResult(player))`. `RefreshPauseMessage(Character)` calls it during
+  the pending refresh and stores the result in `_pauseBiomeMessage`; `GetCachedBiomeMessage(Character)`
+  returns that cached string for the local player only. `Plugin.OnGUI()` reads the cached string and
+  draws it with `GUI.Label` on `EventType.Repaint` while `Player.m_localPlayer` exists and static
+  `Menu.IsActive()` is true, without checking pause activation, reading the armor result or
+  formatting the message on each repaint. It places it at `GetPauseMessageX()`/`GetPauseMessageY()` with width
   `GetPauseMessageWidth()` (default 1200 pixels, `AcceptableValueRange<int>(100, 4000)`) and height
   extending to the bottom screen edge, using a white `wordWrap = true` style whose font size comes
   from `GetPauseMessageFontSize()` (default 18) and is assigned on every repaint so live font size
@@ -888,10 +910,13 @@ the Gale `dev` profile.
   `ArmorBiomeConfig.GetMargin`/`ActiveOrder` and `ArmorBiomeMessageRules.FormatBiomeMessage`;
   `ShowArmorMessageIfEnabled` using local player, `IsChangeMessageActive`, cached
   `GetPlayerArmorResult`, player signatures in `ArmorMessageStates`, `FormatBiomeMessage`,
-  `MessageHud.instance`/`ShowMessage`, with no targeting writes; `GetActiveBiomeMessage` using local
-  player, `IsPauseMessageActive`, `GetPlayerArmorResult` and `FormatBiomeMessage`; `Plugin.Update`
-  calling `ShowArmorMessageIfEnabled(Player.m_localPlayer)`; `Plugin.OnGUI` calling `Event.current`,
-  `Menu.IsActive` (static), checking `Player.m_localPlayer`, reading `GetActiveBiomeMessage`,
+  `MessageHud.instance`/`ShowMessage` and the `MessageHud` retry request, with no targeting writes;
+  `GetActiveBiomeMessage` using local player, `IsPauseMessageActive`, `GetPlayerArmorResult` and
+  `FormatBiomeMessage`; `RefreshPauseMessage` calling `GetActiveBiomeMessage`; `GetCachedBiomeMessage`
+  returning `_pauseBiomeMessage` without checking pause activation or the armor result;
+  `Plugin.Update` consuming the pending refresh before calling the log, message and pause-message
+  refresh; `Plugin.OnGUI` calling `Event.current`, `Menu.IsActive` (static), checking
+  `Player.m_localPlayer`, reading `GetCachedBiomeMessage`,
   `GetPauseMessageX`/`Y`, `GetPauseMessageFontSize` and `GetPauseMessageWidth`, keeping automatic
   word wrap and calling `GUI.Label`, with no targeting writes; `RemoveLegacyPauseMessageLineLength`
   removing the short-lived `ArmorBiomePauseMessageLineLength` key only when it exists via
@@ -1039,9 +1064,9 @@ the Gale `dev` profile.
   `HelmetCrownofValheim` makes the mod behave as if `Enabled=false`. `CrownEquipment` checks the
   equipped helmet (local `GetEquippedItems` or remote `s_helmetItem` hash) and the fear and
   retaliation rules ignore that player; no Harmony patch is added for this rule. The mod declares
-  six Harmony patch targets: `BaseAI.FindEnemy`, `MonsterAI.UpdateTarget`, `MonsterAI.OnDamaged`,
-  `MonsterAI.DoAttack`, and the armor-change notifications on `Humanoid.EquipItem` and
-  `Humanoid.UnequipItem`.
+  seven Harmony patch targets: `BaseAI.FindEnemy`, `MonsterAI.UpdateTarget`, `MonsterAI.OnDamaged`,
+  `MonsterAI.DoAttack`, the armor-change notifications on `Humanoid.EquipItem` and
+  `Humanoid.UnequipItem`, and the local-player-ready refresh on `Player.SetLocalPlayer`.
 - Regression "when I attack a creature, after a while it stops attacking me" (live Gale `dev`
   session 2026-12-17 16:21, DLL `76f1b8fe...`): a feared Plains Goblin attacked the player 13 times
   from 0.3 s to 28.9 s after the hit, then went passive while still in combat because the mod's
@@ -1430,13 +1455,13 @@ It runs three groups of checks:
   file contains it and saves only then; `Bind` copies its value to both new options when it differs
   from the default), `LegacyConfigMigration.HasEntry` raw-file scan and
   `LegacyConfigMigration.TryTake`/`RemoveEntriesIfExist`, `Plugin.Update` calling
-  `ArmorBiomeScore.ShowArmorMessageIfEnabled(Player.m_localPlayer)`, the shared gates
+  `ArmorBiomeScore.ShowArmorMessageIfEnabled(Player.m_localPlayer)` behind the pending refresh, the shared gates
   (`IsArmorMethodActive` with `ScoringMethodRules.NameMatches` and `EnemyFear.IsActiveFor`, local
   player), per-player `ArmorMessageStates` signatures including the live message settings signature
   (`GetChangeMessageSignature`), `GetPlayerArmorResult`,
   `ArmorBiomeMessageRules.FormatBiomeMessage`, `MessageHud.ShowMessage`, the static
-  `Menu.IsActive()` pause check, `ArmorBiomeScore.GetActiveBiomeMessage`, `Plugin.OnGUI` drawing the
-  message through `GUI.Label` at `ArmorBiomePauseMessageX`/`Y` with the
+  `Menu.IsActive()` pause check, `ArmorBiomeScore.RefreshPauseMessage`/`GetCachedBiomeMessage`,
+  `Plugin.OnGUI` drawing the cached message through `GUI.Label` at `ArmorBiomePauseMessageX`/`Y` with the
   `ArmorBiomePauseMessageFontSize` style, the `ArmorBiomePauseMessageWidth` width and automatic word
   wrap kept, only while pause is active, and removing the short-lived
   `ArmorBiomePauseMessageLineLength` key on load, `ArmorBiomeLocalizedNames` in `[Scoring]` with
@@ -1463,12 +1488,19 @@ It runs three groups of checks:
   `ItemDrop.ItemData.m_dropPrefab` on the local equipped-items path, and the Crown guards on the
   four fear and retaliation patches (including the `FindEnemy` vanilla fallback, target drop,
   retaliation maintenance and attack logs) through `EnemyFear.IsActiveFor` and
-  `EnemyFear.HasUncrownedPlayer`. It also checks the armor-change trigger: the six declared
-  Harmony patch targets include `Humanoid.EquipItem` and `Humanoid.UnequipItem`, both postfixes
-  call `ArmorBiomeScore.NotifyLocalArmorChanged`, the message and log checks read
-  `_localArmorVersion` before `GetPlayerArmorResult`, `NotifyLocalArmorChanged` removes the cached
-  result for armor items only, and `GetEnemyBiome` caches the origin biome once without a time
-  check and retries `Unknown` or position-based results.
+  `EnemyFear.HasUncrownedPlayer`. It also checks the armor-change trigger: the seven declared
+  Harmony patch targets include `Humanoid.EquipItem`, `Humanoid.UnequipItem` and
+  `Player.SetLocalPlayer`, the equip and unequip postfixes call
+  `ArmorBiomeScore.NotifyLocalArmorChanged`, the local-player postfix calls
+  `ArmorBiomeScore.RequestLocalArmorRefresh`, the message and log checks read `_localArmorVersion`
+  before `GetPlayerArmorResult`, `NotifyLocalArmorChanged` removes the cached result and the crown
+  cache entry for armor items only and requests a refresh, `Update` calls
+  `ConsumeLocalArmorRefresh` before the log and message checks and calls
+  `RequestLocalArmorRefresh` after a config reload, `Awake` subscribes to
+  `Config.SettingChanged`/`Config.ConfigReloaded` and requests one initial refresh, `OnDestroy`
+  unsubscribes the events, the config event handlers request a refresh, and the message and log
+  are not called from `Update` outside the pending branch. `GetEnemyBiome` caches the origin biome
+  once without a time check and retries `Unknown` or position-based results.
 - Loading chain checks against the Gale `dev` profile: the plugin has one valid `BepInPlugin` entry
   point deriving from `BepInEx.BaseUnityPlugin`, all 14 NCalc runtime dependency DLLs are embedded
   in `WeakEnemiesIgnoreYou.dll` as `WeakEnemiesIgnoreYou.Dependencies.<file>` manifest resources
@@ -1781,11 +1813,12 @@ their own `WeakEnemiesIgnoreYou <category>: ` prefix.
   of the piece; the summary lists the final armor biome, its rank in `BiomeOrder` and each equipped
   piece with its biome. Ingredients and pieces are sorted case-insensitively; a missing piece or
   ingredient biome prints `none` and an empty equipment summary prints `rank=-1 pieces=[]`. The
-  local player is checked every frame so equipment changes appear without an enemy nearby; remote
-  players are also logged when their armor is calculated for a fear check. Lines are written only
-  when the result changes for that player, and again after the option is turned off and back on; no
-  line is written while the option is `false`. The option only reads state and writes log lines, so
-  it never changes targeting or the decision.
+  local player is checked after an armor change, a config reload or setting change, the local
+  player spawn, a biome order change or plugin startup, so equipment changes appear without an
+  enemy nearby; remote players are also logged when their armor is calculated for a fear check.
+  Lines are written only when the result changes for that player, and again after the option is
+  turned off and back on; no line is written while the option is `false`. The option only reads
+  state and writes log lines, so it never changes targeting or the decision.
 - `<enemy> [<biome>] will retaliate against <player>.` is written when an enemy starts retaliating
   after a player hit.
 - `<enemy> [<biome>] attacked <player> during retaliation (attack <n>, <seconds> s after hit).` is
@@ -1822,20 +1855,41 @@ targeting.
   (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (5 s). Config reload and
   biome refresh can therefore lag up to 1 s and 5 s. `Awake` sets `_nextConfigCheckTime` and
   `_nextBiomeRefreshTime`.
-- `ArmorBiomeScore.ShowArmorMessageIfEnabled` compares the message generation, the local
+- The armor message and armor log are event-driven. `Plugin.Update` each frame only reads the
+  single `ArmorBiomeScore.ConsumeLocalArmorRefresh()` boolean; it checks no activation, settings,
+  armor version or armor result while the flag is false. The pending flag is set by
+  `ArmorBiomeScore.RequestLocalArmorRefresh()` from: local armor equip/unequip
+  (`NotifyLocalArmorChanged` via the `Humanoid.EquipItem`/`Humanoid.UnequipItem` postfixes),
+  config reload and setting change (`Config.ConfigReloaded` and `Config.SettingChanged` handlers in
+  `Awake`, plus the successful reload block in `Update`), local player spawn
+  (`Player.SetLocalPlayer` postfix), a change of the `ActiveOrder` array reference in the 5 s biome
+  catalog poll, and plugin startup (`Awake`). Multiple events in one frame, including the internal
+  unequip of an old piece during an armor swap, coalesce into one refresh with the final
+  equipment. The pause overlay text is recomputed only by `RefreshPauseMessage` in that pending
+  branch; `Plugin.OnGUI` only reads `GetCachedBiomeMessage` while the pause menu is active, without
+  checking pause activation, reading the armor result or formatting on each repaint.
+- When the flag is true, `ShowArmorMessageIfEnabled` compares the message generation, the local
   `_localArmorVersion` and the `ArmorBiomeConfig.GetChangeMessageSignature()` reference stored in
   the per-player `ArmorMessageState` (`Generation`, `ArmorVersion`, `SettingsSignature`) and
   returns before calling `GetPlayerArmorResult` when all three are unchanged.
-  `GetChangeMessageSignature` caches its joined string and rebuilds it only when the margin, raw
-  `ArmorBiomeLocalizedNames` value, a message template or the `ActiveOrder` array reference
-  changes, so the per-frame message check allocates nothing and does not read the armor result.
+  `ArmorBiomeConfig.ReuseEqualOrder` keeps the same `ActiveOrder` array when the parsed order has
+  the same entries, so a config reload that does not change `BiomeOrder` keeps the cached settings
+  signature and `CanReuseLocalResult` can reuse the cached armor result. A no-change config reload
+  or active-state event therefore does not recompute the message or the armor result.
+  `ShowArmorMessageIfEnabled` requests the pending refresh again when `MessageHud.instance` is null,
+  so the event retries on the next Update instead of being dropped. `GetChangeMessageSignature`
+  caches its joined string and rebuilds it only when the margin, raw `ArmorBiomeLocalizedNames`
+  value, a message template or the `ActiveOrder` array reference changes.
   `LogArmorDetailsIfEnabled` entry point uses the same pattern with `ArmorLogState` (`Generation`,
   `ArmorVersion`, `Order`).
-- `NotifyLocalArmorChanged(character, item)` increments `_localArmorVersion` and removes the local
-  player entry from `ArmorBiomeScore.Cache` when an armor item is equipped or unequipped. The two
-  Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem` call it; it ignores remote
-  players, non-armor items and null items. The armor message and the armor log are refreshed on the
-  next `Update` without polling the armor result each frame.
+- `NotifyLocalArmorChanged(character, item)` increments `_localArmorVersion`, removes the local
+  player entry from `ArmorBiomeScore.Cache`, calls `CrownEquipment.Invalidate(player)` so the next
+  `IsActiveFor` reads the current Crown of Valheim state instead of the 0.25 s cache, and requests
+  the pending refresh. The two Harmony postfixes on `Humanoid.EquipItem` and
+  `Humanoid.UnequipItem` call it; it ignores remote players, non-armor items and null items. The
+  `Player.SetLocalPlayer` postfix requests the same pending refresh so a world load or plugin
+  reload shows the message once, and the config event handlers do the same when `Enabled`,
+  `ScoreMethod`, the message options or another mod setting changes in memory.
 - `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks and runs the
   `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
   cooking stations, spawn lists, plants and beehives) at most once per `IndexRefreshInterval`
@@ -1871,3 +1925,35 @@ targeting.
   `HelmetDrake`, `CapeWolf`, `ArmorWolfLegs`), player position and health were restored, and the
   profile config file was restored byte for byte (`ArmorIngredientLogs = false`). The enemy origin
   biome cache was not observed separately in game.
+- Live check of the event-driven message build in the Gale `dev` profile (2026-12-24 23:20, world
+  `test1`, Debug DLL `2363d6bb...a6260`): `LogOutput.log` shows the plugin load and
+  `WeakEnemiesIgnoreYou 0.1.0 loaded.` with no patch exception. `unequip_item ArmorWolfChest`
+  through the Valheim MCP tool showed the top-left message on screen (`Non-aggressive biomes:
+  Meadows, Black Forest` / `Aggressive biomes: Swamp, Mountain, Plains, Mistlands, Ashlands, Deep
+  North`). Editing `ArmorBiomeMargin` in the profile config file made `Update` log
+  `Configuration reloaded...` within the 1 s config poll, and the on-screen message showed the new
+  groups for margin 0 (`Non-aggressive biomes: Meadows, Black Forest, Swamp, Mountain` /
+  `Aggressive biomes: Plains, Mistlands, Ashlands, Deep North`) with no armor change. Toggling
+  `ArmorIngredientLogs` from `false` to `true` by config edit, again with no armor change, wrote the
+  five `WeakEnemiesIgnoreYou armor:` lines (four pieces and the summary), confirming that the
+  config reload requested the pending refresh. The initial world-load message from the
+  `Player.SetLocalPlayer` hook was not captured on screen (biome banner and message timing), and a
+  Crown of Valheim equip or unequip was not exercised in game. The four equipped pieces
+  (`ArmorWolfChest`, `HelmetDrake`, `CapeWolf`, `ArmorWolfLegs`), player health and the profile
+  config file (`ArmorIngredientLogs = false`, `ArmorBiomeMargin = 2`, byte for byte) were restored,
+  and Valheim was closed.
+- Live check of the final build with the pause cache, HUD retry and order reuse (2026-12-24 23:35,
+  world `test1`, Debug DLL `eafa4d9a...`): `LogOutput.log` shows the plugin load and
+  `WeakEnemiesIgnoreYou 0.1.0 loaded.` with no patch exception. No armor or config event happened
+  before the pause menu was opened, and the pause overlay showed the cached message
+  (`Non-aggressive biomes: Meadows, Black Forest` / `Aggressive biomes: Swamp, Mountain, Plains,
+  Mistlands, Ashlands, Deep North`), confirming that the `Player.SetLocalPlayer` pending refresh
+  filled the pause cache at world load. `unequip_item ArmorWolfChest` through the Valheim MCP tool
+  was confirmed by `get_inventory` (`ArmorWolfChest` not equipped, three armor pieces equipped); the
+  top-left chest message itself was not captured in that run because of screenshot timing. While
+  the pause menu stayed open, editing `ArmorBiomeMargin` from 2 to 0 logged `Configuration
+  reloaded...` and the pause overlay changed to the margin 0 groups (`Non-aggressive biomes:
+  Meadows, Black Forest, Swamp, Mountain` / `Aggressive biomes: Plains, Mistlands, Ashlands, Deep
+  North`) without reopening the menu, confirming that the pending refresh updates the pause cache
+  while paused. The four equipped pieces, player health and the profile config file (byte for byte)
+  were restored, and Valheim was closed.

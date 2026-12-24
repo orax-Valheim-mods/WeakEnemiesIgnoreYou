@@ -44,6 +44,19 @@ internal static class CrownEquipment
         return equipped;
     }
 
+    /// <summary>
+    /// Drops the cached crown state of the character so the next IsEquipped
+    /// call reads the current equipment. Called by
+    /// ArmorBiomeScore.NotifyLocalArmorChanged so equipping or unequipping
+    /// the Crown of Valheim updates the mod active state without waiting for
+    /// the 0.25 s cache.
+    /// </summary>
+    public static void Invalidate(Character character)
+    {
+        if (character != null)
+            Cache.Remove(character);
+    }
+
     private static bool Compute(Player player)
     {
         if (player != Player.m_localPlayer)

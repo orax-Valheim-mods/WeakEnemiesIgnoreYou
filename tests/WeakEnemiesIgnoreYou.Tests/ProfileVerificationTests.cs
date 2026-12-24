@@ -235,6 +235,30 @@ internal static class ProfileVerificationTests
             "Awake logs the loaded message",
             HasCall(awakeIl, "BepInEx.Logging.ManualLogSource", "LogInfo")
         );
+        Check.True(
+            "Awake subscribes to config setting changes and reloads for event-driven armor refresh",
+            HasCall(awakeIl, "BepInEx.Configuration.ConfigFile", "add_SettingChanged")
+                && HasCall(awakeIl, "BepInEx.Configuration.ConfigFile", "add_ConfigReloaded")
+        );
+        Check.True(
+            "Awake requests one initial armor refresh",
+            HasCall(awakeIl, "WeakEnemiesIgnoreYou.ArmorBiomeScore", "RequestLocalArmorRefresh")
+        );
+        var settingChangedHandler = mod.DecodeIl(plugin.TypeName, "OnConfigSettingChanged");
+        var configReloadedHandler = mod.DecodeIl(plugin.TypeName, "OnConfigReloaded");
+        Check.True(
+            "Config setting change and reload handlers request an armor refresh",
+            HasCall(
+                settingChangedHandler,
+                "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                "RequestLocalArmorRefresh"
+            )
+                && HasCall(
+                    configReloadedHandler,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                    "RequestLocalArmorRefresh"
+                )
+        );
         Check.Equal(
             "Awake binds the three General config entries directly",
             3,
@@ -778,6 +802,15 @@ internal static class ProfileVerificationTests
                     i.StringValue != null && i.StringValue.Contains("Invalid BiomeOrder:")
                 )
         );
+        Check.True(
+            "ApplyBiomeOrder reuses the ActiveOrder array when the parsed order is unchanged",
+            HasCall(applyBiomeOrderIl, ArmorBiomeConfigType, "ReuseEqualOrder")
+        );
+        var reuseEqualOrderIl = mod.DecodeIl(ArmorBiomeConfigType, "ReuseEqualOrder");
+        Check.True(
+            "ReuseEqualOrder compares the order entries before replacing the array",
+            HasCall(reuseEqualOrderIl, "System.String", "Equals")
+        );
         var updateAcceptedBiomesIl = mod.DecodeIl(ArmorBiomeConfigType, "UpdateAcceptedBiomes");
         Check.True(
             "UpdateAcceptedBiomes writes the read-only AcceptedBiomes entry",
@@ -959,6 +992,27 @@ internal static class ProfileVerificationTests
                 "Update logs the reloaded configuration value",
                 HasCall(updateIl, "BepInEx.Logging.ManualLogSource", "LogInfo")
             );
+            Check.True(
+                "Update requests an armor refresh after a config reload and when the biome order changes",
+                HasCall(
+                    updateIl,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                    "RequestLocalArmorRefresh"
+                ) && HasCall(updateIl, ArmorBiomeConfigType, "get_ActiveOrder")
+            );
+            Check.True(
+                "Update consumes the pending armor refresh instead of polling the message every frame",
+                HasCall(
+                    updateIl,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                    "ConsumeLocalArmorRefresh"
+                )
+                    && !HasCall(
+                        updateIl,
+                        "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                        "GetPlayerArmorResult"
+                    )
+            );
         }
         var readConfigTimeIl = mod.DecodeIl(plugin.TypeName, "ReadConfigWriteTimeUtc");
         Check.True(
@@ -975,8 +1029,14 @@ internal static class ProfileVerificationTests
         {
             var destroyIl = mod.DecodeIl(plugin.TypeName, "OnDestroy");
             Check.True(
-                "OnDestroy calls Harmony.UnpatchSelf",
-                HasCall(destroyIl, "HarmonyLib.Harmony", "UnpatchSelf")
+                "OnDestroy unsubscribes the config events and calls Harmony.UnpatchSelf",
+                HasCall(destroyIl, "BepInEx.Configuration.ConfigFile", "remove_SettingChanged")
+                    && HasCall(
+                        destroyIl,
+                        "BepInEx.Configuration.ConfigFile",
+                        "remove_ConfigReloaded"
+                    )
+                    && HasCall(destroyIl, "HarmonyLib.Harmony", "UnpatchSelf")
             );
         }
 
