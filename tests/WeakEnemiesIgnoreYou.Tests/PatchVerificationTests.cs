@@ -241,6 +241,7 @@ internal static class PatchVerificationTests
         RequireMethod(game, "Humanoid", "GetInventory", 0);
         RequireMethod(game, "Humanoid", "GetCurrentWeapon", 0);
         RequireMethod(game, "Humanoid", "EquipItem", 2);
+        RequireMethod(game, "Humanoid", "UnequipItem", 2);
         RequireMethod(game, "Humanoid", "PickupPrefab", 3);
 
         RequireMethod(game, "Player", "GetBodyArmor", 0);
@@ -672,6 +673,8 @@ internal static class PatchVerificationTests
         string[] expected =
         {
             "BaseAI.FindEnemy",
+            "Humanoid.EquipItem",
+            "Humanoid.UnequipItem",
             "MonsterAI.DoAttack",
             "MonsterAI.OnDamaged",
             "MonsterAI.UpdateTarget",
@@ -681,7 +684,7 @@ internal static class PatchVerificationTests
             .OrderBy(name => name)
             .ToArray();
         Check.Equal(
-            "mod DLL declares exactly the four expected HarmonyPatch targets",
+            "mod DLL declares exactly the six expected HarmonyPatch targets",
             string.Join(", ", expected),
             string.Join(", ", actual)
         );
@@ -788,6 +791,10 @@ internal static class PatchVerificationTests
             "WeakEnemiesIgnoreYou.Patches/MonsterAI_OnDamaged_Retaliation";
         const string DoAttackPatch =
             "WeakEnemiesIgnoreYou.Patches/MonsterAI_DoAttack_RetaliationLog";
+        const string EquipItemPatch =
+            "WeakEnemiesIgnoreYou.Patches/Humanoid_EquipItem_NotifyArmorChanged";
+        const string UnequipItemPatch =
+            "WeakEnemiesIgnoreYou.Patches/Humanoid_UnequipItem_NotifyArmorChanged";
         const string EnemyFearType = "WeakEnemiesIgnoreYou.EnemyFear";
         const string GearScoreType = "WeakEnemiesIgnoreYou.GearScore";
         const string FearRulesType = "WeakEnemiesIgnoreYou.FearRules";
@@ -814,6 +821,8 @@ internal static class PatchVerificationTests
                 (UpdateTargetPatch, "Prefix"),
                 (OnDamagedPatch, "Prefix"),
                 (DoAttackPatch, "Postfix"),
+                (EquipItemPatch, "Postfix"),
+                (UnequipItemPatch, "Postfix"),
             }
         )
         {
@@ -827,6 +836,17 @@ internal static class PatchVerificationTests
             "BaseAI.FindEnemy prefix returns bool",
             "bool",
             mod.GetType(FindEnemyPatch).Methods.First(m => m.Name == "Prefix").ReturnType
+        );
+        var equipPostfix = mod.DecodeIl(EquipItemPatch, "Postfix");
+        var unequipPostfix = mod.DecodeIl(UnequipItemPatch, "Postfix");
+        Check.True(
+            "EquipItem and UnequipItem postfixes notify ArmorBiomeScore and never change targeting",
+            HasCall(equipPostfix, ArmorBiomeScoreType, "NotifyLocalArmorChanged")
+                && HasCall(unequipPostfix, ArmorBiomeScoreType, "NotifyLocalArmorChanged")
+                && !HasCall(equipPostfix, EnemyFearType, "ClearTarget")
+                && !HasCall(equipPostfix, EnemyFearType, "EnsureTarget")
+                && !HasCall(unequipPostfix, EnemyFearType, "ClearTarget")
+                && !HasCall(unequipPostfix, EnemyFearType, "EnsureTarget")
         );
 
         var findPrefix = mod.DecodeIl(FindEnemyPatch, "Prefix");

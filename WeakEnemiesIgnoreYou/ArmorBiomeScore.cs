@@ -17,14 +17,13 @@ namespace WeakEnemiesIgnoreYou;
 internal static class ArmorBiomeScore
 {
     private const float CacheDuration = 0.25f;
-    private const float EnemyCacheDuration = 5f;
     private const float IndexRefreshInterval = 5f;
 
     private static readonly Dictionary<Character, CachedBiome> Cache =
         new Dictionary<Character, CachedBiome>();
 
-    private static readonly Dictionary<MonsterAI, CachedBiome> EnemyCache =
-        new Dictionary<MonsterAI, CachedBiome>();
+    private static readonly ConditionalWeakTable<MonsterAI, string> EnemyCache =
+        new ConditionalWeakTable<MonsterAI, string>();
 
     private static readonly ConditionalWeakTable<Player, ArmorLogState> ArmorLogStates =
         new ConditionalWeakTable<Player, ArmorLogState>();
@@ -44,6 +43,7 @@ internal static class ArmorBiomeScore
     private static int _armorLogsGeneration;
     private static bool _armorMessageWasActive;
     private static int _armorMessageGeneration;
+    private static int _localArmorVersion;
     private static float _nextIndexRefreshTime;
 
     private struct CachedBiome
@@ -66,12 +66,15 @@ internal static class ArmorBiomeScore
     {
         public string Signature;
         public int Generation;
+        public int ArmorVersion;
+        public string[] Order;
     }
 
     private sealed class ArmorMessageState
     {
         public string Signature;
         public int Generation;
+        public int ArmorVersion;
         public PlayerArmorResult Result;
         public string SettingsSignature;
     }
@@ -95,25 +98,24 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Returns the origin biome of the enemy, cached briefly for the scoring
-    /// and diagnostic paths, or null when no enemy is provided.
+    /// Returns the origin biome of the enemy, or null when no enemy is
+    /// provided. The replicated spawn point is fixed for the enemy lifetime,
+    /// so the resolved biome is cached once per enemy until the enemy object
+    /// is collected. Unknown biomes and position-based fallbacks are not
+    /// cached and are resolved again on a later call.
     /// </summary>
     public static string GetEnemyBiome(MonsterAI ai)
     {
         if (ai == null)
             return null;
-        float now = Time.time;
-        if (
-            !EnemyCache.TryGetValue(ai, out CachedBiome cached)
-            || now - cached.Time >= EnemyCacheDuration
-        )
-        {
-            cached = new CachedBiome { Time = now, Biome = EnemyFear.GetOriginBiome(ai) };
-            if (EnemyCache.Count > 256)
-                EnemyCache.Clear();
-            EnemyCache[ai] = cached;
-        }
-        return cached.Biome;
+        if (EnemyCache.TryGetValue(ai, out string cached))
+            return cached;
+        string biome = EnemyFear.GetOriginBiome(ai);
+        if (string.Equals(biome, EnemyFear.UnknownBiome, StringComparison.Ordinal))
+            return biome;
+        if (EnemyFear.HasFixedSpawnPoint(ai))
+            EnemyCache.Add(ai, biome);
+        return biome;
     }
 
     /// <summary>
@@ -134,6 +136,8 @@ internal static class ArmorBiomeScore
     /// Logs the equipped armor ingredients and their retained biomes when the
     /// ArmorIngredientLogs option is enabled. The method is called by Update
     /// so equipment changes are visible without waiting for an enemy check.
+    /// The armor result is read only after the armor changed, the option was
+    /// enabled again or the biome order changed.
     /// </summary>
     public static void LogArmorDetailsIfEnabled(Character character)
     {
@@ -144,7 +148,21 @@ internal static class ArmorBiomeScore
             _armorLogsWereEnabled = false;
             return;
         }
+        if (!_armorLogsWereEnabled)
+        {
+            _armorLogsWereEnabled = true;
+            _armorLogsGeneration++;
+        }
+        ArmorLogState state = ArmorLogStates.GetOrCreateValue(player);
+        if (
+            state.Generation == _armorLogsGeneration
+            && state.ArmorVersion == _localArmorVersion
+            && ReferenceEquals(state.Order, ArmorBiomeConfig.ActiveOrder)
+        )
+            return;
         LogArmorDetailsIfEnabled(player, GetPlayerArmorResult(player));
+        state.ArmorVersion = _localArmorVersion;
+        state.Order = ArmorBiomeConfig.ActiveOrder;
     }
 
     /// <summary>
@@ -172,15 +190,15 @@ internal static class ArmorBiomeScore
             _armorMessageWasActive = true;
             _armorMessageGeneration++;
         }
-        PlayerArmorResult result = GetPlayerArmorResult(player);
-        string settingsSignature = ArmorBiomeConfig.GetChangeMessageSignature();
         ArmorMessageState state = ArmorMessageStates.GetOrCreateValue(player);
+        string settingsSignature = ArmorBiomeConfig.GetChangeMessageSignature();
         if (
             state.Generation == _armorMessageGeneration
-            && ReferenceEquals(state.Result, result)
+            && state.ArmorVersion == _localArmorVersion
             && ReferenceEquals(state.SettingsSignature, settingsSignature)
         )
             return;
+        PlayerArmorResult result = GetPlayerArmorResult(player);
         string signature = GetArmorSignature(result);
         bool unchanged =
             state.Generation == _armorMessageGeneration
@@ -189,6 +207,7 @@ internal static class ArmorBiomeScore
         state.Signature = signature;
         state.Result = result;
         state.SettingsSignature = settingsSignature;
+        state.ArmorVersion = _localArmorVersion;
         if (unchanged)
             return;
         hud.ShowMessage(
@@ -214,6 +233,27 @@ internal static class ArmorBiomeScore
         if (!IsPauseMessageActive(player))
             return null;
         return FormatBiomeMessage(GetPlayerArmorResult(player));
+    }
+
+    /// <summary>
+    /// Invalidates the cached armor result of the local player when an armor
+    /// piece is equipped or unequipped, and marks the armor message and the
+    /// armor log for a refresh on the next Update. Called by the Humanoid
+    /// equip and unequip patches. Never changes targeting.
+    /// </summary>
+    public static void NotifyLocalArmorChanged(Character character, ItemDrop.ItemData item)
+    {
+        if (character is not Player player || player != Player.m_localPlayer)
+            return;
+        if (
+            item == null
+            || item.m_shared == null
+            || ItemCategoryAdapter.GetCategory(item.m_shared.m_itemType)
+                != GearRules.ItemCategory.Armor
+        )
+            return;
+        _localArmorVersion++;
+        Cache.Remove(player);
     }
 
     private static bool IsChangeMessageActive(Player player)

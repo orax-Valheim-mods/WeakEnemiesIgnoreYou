@@ -11,6 +11,7 @@ internal static class DiagnosticVerificationTests
 {
     private const string EnemyFearType = "WeakEnemiesIgnoreYou.EnemyFear";
     private const string ArmorBiomeScoreType = "WeakEnemiesIgnoreYou.ArmorBiomeScore";
+    private const string ItemCategoryAdapterType = "WeakEnemiesIgnoreYou.ItemCategoryAdapter";
     private const string FearRulesType = "WeakEnemiesIgnoreYou.FearRules";
     private const string DiagnosticRulesType = "WeakEnemiesIgnoreYou.DiagnosticRules";
     private const string BiomeRulesType = "WeakEnemiesIgnoreYou.BiomeRules";
@@ -177,9 +178,12 @@ internal static class DiagnosticVerificationTests
         );
         var getEnemyBiome = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyBiome");
         Check.True(
-            "ArmorBiomeScore.GetEnemyBiome uses the origin biome lookup and enemy cache",
+            "ArmorBiomeScore.GetEnemyBiome caches the origin biome once per enemy and retries unknown or position-based biomes",
             HasCall(getEnemyBiome, EnemyFearType, "GetOriginBiome")
+                && HasCall(getEnemyBiome, EnemyFearType, "HasFixedSpawnPoint")
                 && HasField(getEnemyBiome, ArmorBiomeScoreType, "EnemyCache")
+                && getEnemyBiome.Any(i => i.StringValue == "Unknown")
+                && !HasCall(getEnemyBiome, "UnityEngine.Time", "get_time")
         );
         var getPlayerRank = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerRank");
         Check.True(
@@ -265,11 +269,47 @@ internal static class DiagnosticVerificationTests
                 && HasField(getPlayerArmorResult, ArmorBiomeScoreType + "/CachedBiome", "Result")
                 && HasCall(getPlayerArmorResult, ArmorBiomeScoreType, "ComputePlayerBiome")
         );
+        Check.True(
+            "ArmorBiomeScore exposes NotifyLocalArmorChanged(Character, ItemDrop.ItemData)",
+            armorBiome.Methods.Any(m =>
+                m.Name == "NotifyLocalArmorChanged"
+                && m.ReturnType == "void"
+                && m.Parameters.Count == 2
+                && m.Parameters[0].Type == "Character"
+                && m.Parameters[1].Type == "ItemDrop/ItemData"
+                && (m.Attributes & System.Reflection.MethodAttributes.Static) != 0
+            )
+        );
+        var notifyArmorChanged = mod.DecodeIl(ArmorBiomeScoreType, "NotifyLocalArmorChanged");
+        Check.True(
+            "NotifyLocalArmorChanged invalidates the local player armor cache only for armor items",
+            HasField(notifyArmorChanged, "Player", "m_localPlayer")
+                && HasCall(notifyArmorChanged, ItemCategoryAdapterType, "GetCategory")
+                && HasField(notifyArmorChanged, ArmorBiomeScoreType, "_localArmorVersion")
+                && HasField(notifyArmorChanged, ArmorBiomeScoreType, "Cache")
+                && notifyArmorChanged.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Remove")
+        );
         var armorLogEntry = mod.DecodeIl(ArmorBiomeScoreType, "LogArmorDetailsIfEnabled", 1);
         Check.True(
             "armor ingredient logging is gated by the ArmorIngredientLogs config entry",
             HasCall(armorLogEntry, ArmorBiomeConfigType, "IsArmorLogsEnabled")
                 && HasCall(armorLogEntry, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && HasField(armorLogEntry, ArmorBiomeScoreType, "_localArmorVersion")
+                && HasField(armorLogEntry, ArmorBiomeScoreType + "/ArmorLogState", "ArmorVersion")
+                && HasField(armorLogEntry, ArmorBiomeScoreType + "/ArmorLogState", "Order")
+        );
+        int logVersionIndex = armorLogEntry
+            .ToList()
+            .FindIndex(i =>
+                (i.OpCode == "ldsfld" || i.OpCode == "ldfld")
+                && i.TargetType == ArmorBiomeScoreType
+                && i.TargetMember == "_localArmorVersion"
+            );
+        Check.True(
+            "armor ingredient logging reads the armor version before requesting the armor result",
+            logVersionIndex >= 0
+                && IndexOfCall(armorLogEntry, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                    > logVersionIndex
         );
         var isArmorLogsEnabled = mod.DecodeIl(ArmorBiomeConfigType, "IsArmorLogsEnabled");
         Check.True(
@@ -566,9 +606,24 @@ internal static class DiagnosticVerificationTests
             HasCall(showMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
                 && HasCall(showMessage, ArmorBiomeScoreType, "GetArmorSignature")
                 && HasField(showMessage, ArmorBiomeScoreType, "ArmorMessageStates")
+                && HasField(showMessage, ArmorBiomeScoreType, "_localArmorVersion")
                 && HasField(showMessage, ArmorBiomeScoreType + "/ArmorMessageState", "Signature")
                 && HasField(showMessage, ArmorBiomeScoreType + "/ArmorMessageState", "Generation")
+                && HasField(showMessage, ArmorBiomeScoreType + "/ArmorMessageState", "ArmorVersion")
                 && HasCall(showMessage, "System.String", "Equals")
+        );
+        int messageVersionIndex = showMessage
+            .ToList()
+            .FindIndex(i =>
+                (i.OpCode == "ldsfld" || i.OpCode == "ldfld")
+                && i.TargetType == ArmorBiomeScoreType
+                && i.TargetMember == "_localArmorVersion"
+            );
+        Check.True(
+            "ShowArmorMessageIfEnabled reads the armor version before requesting the armor result",
+            messageVersionIndex >= 0
+                && IndexOfCall(showMessage, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                    > messageVersionIndex
         );
         Check.True(
             "ShowArmorMessageIfEnabled formats the biome message and shows it through MessageHud",

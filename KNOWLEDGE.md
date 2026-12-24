@@ -69,14 +69,15 @@ the Gale `dev` profile.
     `FearRules.ShouldFear` returns false when either gate is false.
   - `EnemyFear.RecordRetaliation` and `IsRetaliating`: both check `IsActiveFor(attacker)` instead of
     a crown-only guard, so they also respect `Enabled` directly. The six behavioral `Enabled` reads
-    are in the four patch entry points, `EnemyFear.IsActiveFor` and `EnemyFear.BuildInput`;
-    `OnDamaged` and `UpdateTarget` have prefixes only.
+    are in the four fear and retaliation patch entry points, `EnemyFear.IsActiveFor` and
+    `EnemyFear.BuildInput`; `OnDamaged` and `UpdateTarget` have prefixes only.
   - `EnemyFear.IsActiveFor(character)` = character non-null && `Enabled.Value` &&
     !`CrownEquipment.IsEquipped(character)`. `EnemyFear.HasUncrownedPlayer()` scans
     `Player.GetAllPlayers()` and returns true at the first non-crowned player.
   - `WeakEnemiesIgnoreYou.Awake`/`Update` read `Enabled.Value` only to print config load/reload
-    logs; that output is identical to `Enabled=false` and does not change behavior. The mod still
-    declares four Harmony patches.
+    logs; that output is identical to `Enabled=false` and does not change behavior. The mod declares
+    six Harmony patches: the four fear and retaliation patches plus the `Humanoid.EquipItem` and
+    `Humanoid.UnequipItem` postfixes that only notify armor changes.
 - Equal or stronger enemies are not feared and keep the vanilla attack behavior.
 - Excluded bosses and excluded dungeon enemies stay aggressive: when `ExcludeBosses` is true, a boss
   never fears a player; when `ExcludeDungeons` is true (default), an enemy inside a loaded Valheim
@@ -334,21 +335,36 @@ the Gale `dev` profile.
   cleanly in the live Gale `dev` session (`WeakEnemiesIgnoreYou 0.1.0 loaded.` and the load line,
   without patch exception); in-game dynamic biome behavior was not exercised from the assistant
   session.
-- Caching mirrors `GearScore`: `ArmorBiomeScore` caches the detailed `PlayerArmorResult` (final
-  biome and sorted piece entries) per `Character` for 0.25 s (`Time.time`) and the enemy origin
-  biome string per `MonsterAI` for 5 s (`EnemyCacheDuration`, the spawn point and its biome are
-  fixed for the enemy lifetime), clearing the dictionaries above 256 entries. When the 0.25 s
-  entry of the local player expires, `GetPlayerArmorResult` calls `CanReuseLocalResult`: it
-  recomputes only when the equipped armor signature (`GetEquipmentSignature`, an allocation-free
-  FNV hash over equipped armor item type, piece prefab name and shared name read from
-  `Inventory.GetAllItems()`),
-  the `ActiveOrder` array reference or the `IngredientBiomeIndex` reference changed; otherwise it
-  only refreshes the entry time and returns the same `PlayerArmorResult` object. `GetPlayerBiome`
-  (Character) returns its biome and triggers the optional armor detail log, and
-  `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names;
-  `GetEnemyBiome` uses `EnemyFear.GetOriginBiome(ai)`. `GetPlayerRank` and `GetEnemyRank` delegate
-  to those biome getters and return `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so
-  changing `BiomeOrder` or the equipped armor takes effect after at most 0.25 s.
+- Caching mirrors `GearScore` for player results: `ArmorBiomeScore` caches the detailed
+  `PlayerArmorResult` (final biome and sorted piece entries) per `Character` for 0.25 s
+  (`Time.time`), clearing `Cache` above 256 entries. When the 0.25 s entry of the local player
+  expires, `GetPlayerArmorResult` calls `CanReuseLocalResult`: it recomputes only when the equipped
+  armor signature (`GetEquipmentSignature`, an allocation-free FNV hash over equipped armor item
+  type, piece prefab name and shared name read from `Inventory.GetAllItems()`), the `ActiveOrder`
+  array reference or the `IngredientBiomeIndex` reference changed; otherwise it only refreshes the
+  entry time and returns the same `PlayerArmorResult` object. `NotifyLocalArmorChanged(character,
+  item)` invalidates that entry immediately and increments `_localArmorVersion` when the local
+  player equips or unequips an armor item (`ItemCategoryAdapter.GetCategory` is `Armor`); it is
+  called by Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem`, the game methods
+  that change the equipped items. Non-armor items are ignored.
+- The enemy origin biome string is cached once per `MonsterAI` in `EnemyCache`
+  (`ConditionalWeakTable<MonsterAI, string>`) with no time limit, because the replicated
+  ZDO `spawnpoint` key and its biome are fixed for the enemy lifetime and the entry disappears with
+  the enemy object. `GetEnemyBiome` calls `EnemyFear.GetOriginBiome(ai)`; it does not cache
+  `Unknown` biomes (`EnemyFear.UnknownBiome`) and does not cache the result when
+  `EnemyFear.HasFixedSpawnPoint(ai)` is false (the ZDO has no stored spawn point and the lookup
+  falls back to the moving current position). `EnemyFear.HasFixedSpawnPoint` checks the ZDO
+  `spawnpoint` key with `ZDO.GetVec3(hash, out value)`.
+- A mod that writes `ItemDrop.ItemData.m_equipped` directly instead of calling
+  `Humanoid.EquipItem`/`UnequipItem` bypasses `NotifyLocalArmorChanged`: the armor message and log
+  stay unchanged until the next vanilla equip or unequip, while the scoring path still detects the
+  change on its next 0.25 s `CanReuseLocalResult` check.
+- `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
+  `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
+  `GetPlayerRank` and `GetEnemyRank` delegate to those biome getters and return
+  `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so changing `BiomeOrder` or the
+  equipped armor takes effect after at most 0.25 s (equipped armor changes are detected
+  immediately for the message and the log through `_localArmorVersion`).
 - `FearRules.Input` is method-agnostic: the adapters fill `PlayerStronger` and
   `ScoringFailureReason`; `FearRules.ShouldFear` keeps the shared gates (enabled, living non-tamed
   non-boss hostile player target, player not wearing `HelmetCrownofValheim`) and returns
@@ -393,18 +409,22 @@ the Gale `dev` profile.
   diagnostic to verify dynamic ingredient resolution. `ArmorBiomeConfig.BindDiagnostics` binds it
   and `ArmorBiomeConfig.IsArmorLogsEnabled` reads it.
   `ArmorBiomeScore.LogArmorDetailsIfEnabled(Character)` is called every frame by plugin `Update` for
-  `Player.m_localPlayer` and by `GetPlayerBiome` for calculated players. It returns at once when the
-  option is false/absent; otherwise it uses the cached `PlayerArmorResult` and formats one line per
-  equipped piece with `ArmorBiomeDiagnosticRules.FormatArmorPiece` and one summary line with
-  `ArmorBiomeDiagnosticRules.FormatArmorSummary`, both using the `WeakEnemiesIgnoreYou armor: `
-  prefix (`ArmorBiomeDiagnosticRules.Prefix`). The piece line is
+  `Player.m_localPlayer` and by `GetPlayerBiome` for calculated players. The one-argument entry
+  point returns at once when the option is false/absent. When it is enabled, it returns without
+  reading the armor result while the `ArmorLogState` generation, the local `_localArmorVersion` and
+  the `ActiveOrder` array reference are unchanged; an armor change, a biome order change or
+  enabling the option triggers the log check. Otherwise it uses the cached `PlayerArmorResult` and
+  formats one line per equipped piece with `ArmorBiomeDiagnosticRules.FormatArmorPiece` and one
+  summary line with `ArmorBiomeDiagnosticRules.FormatArmorSummary`, both using the
+  `WeakEnemiesIgnoreYou armor: ` prefix (`ArmorBiomeDiagnosticRules.Prefix`). The piece line is
   `<player> piece=<piece> biome=<biome> ingredients=[<ingredient>=<biome>, ...].`; the summary line
   is `<player> armor biome=<biome> rank=<rank> pieces=[<piece>=<biome>, ...].`; missing names or
-  biomes print `none`. It keeps a per-`Player` `Signature` and `Generation` in `ArmorLogStates`
-  (`ConditionalWeakTable<Player, ArmorLogState>`); a line set is written only when its signature
-  differs from the last one for that player, and enabling the option increments the generation so
-  the current state is logged again after a disable/enable cycle. The helper only reads cached
-  state, formats lines and calls `Log.LogInfo`; it never changes targeting or the decision.
+  biomes print `none`. It keeps per-`Player` `Signature`, `Generation`, `ArmorVersion` and `Order` in
+  `ArmorLogStates` (`ConditionalWeakTable<Player, ArmorLogState>`); a line set is written only when
+  its signature differs from the last one for that player, and enabling the option increments the
+  generation so the current state is logged again after a disable/enable cycle. The helper only
+  reads cached state, formats lines and calls `Log.LogInfo`; it never changes targeting or the
+  decision.
 - `ArmorBiomeChangeMessage` (bool, default true), `ArmorBiomePauseMessage` (bool, default true),
   `ArmorBiomeLocalizedNames` (string, default `Localized`, choices `BiomeOrder`, `English` and
   `Localized` through `AcceptableValueList<string>(ArmorBiomeNameRules.ModeNames)`),
@@ -480,14 +500,19 @@ the Gale `dev` profile.
   `ArmorBiomeMessageRules.FormatBiomeMessage`. `ShowArmorMessageIfEnabled(Character)` is called
   every frame by `Plugin.Update(Player.m_localPlayer)`; it returns unless the character is the local
   player, resets and returns when `IsChangeMessageActive(player)` is false, returns when
-  `MessageHud.instance` is null, increments a generation when becoming active so the current state
-  is shown once after enabling, reads the cached `GetPlayerArmorResult`, builds a signature from the
-  final biome, sorted piece names and biomes, and `ArmorBiomeConfig.GetChangeMessageSignature()`
+  `MessageHud.instance` is null, and increments a generation when becoming active so the current
+  state is shown once after enabling. It keeps per-player `Signature`, `Generation`, `ArmorVersion`,
+  `Result` and `SettingsSignature` in `ArmorMessageStates`
+  (`ConditionalWeakTable<Player, ArmorMessageState>`). The frame check compares the generation, the
+  local `_localArmorVersion` (incremented by `NotifyLocalArmorChanged` after an armor equip or
+  unequip) and the cached `ArmorBiomeConfig.GetChangeMessageSignature()` reference, and returns
+  before calling `GetPlayerArmorResult` when all three are unchanged. Only an armor change, an
+  activation transition or a message setting change reads the cached `GetPlayerArmorResult`, builds
+  a signature from the final biome, sorted piece names and biomes, and `GetChangeMessageSignature()`
   (margin, biome name mode, both templates and active `BiomeOrder`) through pure
   `ArmorBiomeMessageRules.GetArmorMessageSignature` (`GetArmorSignature`), skips equal
-  generation/signature states in `ArmorMessageStates`
-  (`ConditionalWeakTable<Player, ArmorMessageState>` with `Signature` and `Generation`), formats via
-  `FormatBiomeMessage` and shows it again when an armor or message setting changes, calls
+  generation/signature states, formats via `FormatBiomeMessage` and shows it again when an armor or
+  message setting changes through
   `MessageHud.instance.ShowMessage(MessageHud.MessageType.TopLeft, message, 0, null, false, false)`.
   `GetActiveBiomeMessage(Character)` returns null unless the character is the local player and
   `IsPauseMessageActive(player)` is true, otherwise returns
@@ -884,8 +909,8 @@ the Gale `dev` profile.
   bind/getter/default 1200/range 100 to 4000, their descriptions and `OnGUI` style, width and
   automatic word wrap checks, legacy key removal, legacy migration checks, ArmorBiomeScore and
   CrownEquipment IL/game surface checks, and profile checks. The IL audit checks every behavioral
-  `Enabled` read in the four patch classes and `EnemyFear` is paired with a Crown guard
-  (`IsActiveFor`, `HasUncrownedPlayer`, `CrownEquipment.IsEquipped` or `TargetWearsCrown`), and
+  `Enabled` read in the four fear and retaliation patch classes and `EnemyFear` is paired with a
+  Crown guard (`IsActiveFor`, `HasUncrownedPlayer`, `CrownEquipment.IsEquipped` or `TargetWearsCrown`), and
   checks `FindEnemy` vanilla fallback, target drop, target-bound retaliation, attack logs,
   `LastHitTime`, absence of vanilla timer resets and of a fixed retaliation duration, `IsActiveFor`,
   `HasUncrownedPlayer` and `Inventory.GetEquippedItems` (`m_equipped` only). Dedicated
@@ -1013,9 +1038,10 @@ the Gale `dev` profile.
   unchanged. The current, separate request adds a different rule: a player wearing
   `HelmetCrownofValheim` makes the mod behave as if `Enabled=false`. `CrownEquipment` checks the
   equipped helmet (local `GetEquippedItems` or remote `s_helmetItem` hash) and the fear and
-  retaliation rules ignore that player; no Harmony patch is added for this rule. The mod still
-  declares four Harmony patch targets (`BaseAI.FindEnemy`, `MonsterAI.UpdateTarget`,
-  `MonsterAI.OnDamaged`, `MonsterAI.DoAttack`).
+  retaliation rules ignore that player; no Harmony patch is added for this rule. The mod declares
+  six Harmony patch targets: `BaseAI.FindEnemy`, `MonsterAI.UpdateTarget`, `MonsterAI.OnDamaged`,
+  `MonsterAI.DoAttack`, and the armor-change notifications on `Humanoid.EquipItem` and
+  `Humanoid.UnequipItem`.
 - Regression "when I attack a creature, after a while it stops attacking me" (live Gale `dev`
   session 2026-12-17 16:21, DLL `76f1b8fe...`): a feared Plains Goblin attacked the player 13 times
   from 0.3 s to 28.9 s after the hit, then went passive while still in combat because the mod's
@@ -1302,7 +1328,7 @@ It runs three groups of checks:
   while player score reads equipped items, and that `UpdateAI` checks its flee, circle, cooldown and
   alert gates before `DoAttack`. It also decodes the IL of the hook methods to check that the
   patches read `Enabled`, `ExcludeBosses` and `ExcludeDungeons`, that every behavioral `Enabled`
-  read in the four patch classes and `EnemyFear` is paired with a Crown guard
+  read in the four fear and retaliation patch classes and `EnemyFear` is paired with a Crown guard
   (`EnemyFear.IsActiveFor`, `EnemyFear.HasUncrownedPlayer`, `CrownEquipment.IsEquipped` or
   `FearRules.Input.TargetWearsCrown`), that `EnemyFear.IsActiveFor` requires `Enabled` and no
   equipped Crown, that `EnemyFear.HasUncrownedPlayer` scans `Player.GetAllPlayers`, that
@@ -1434,9 +1460,15 @@ It runs three groups of checks:
   `HelmetCrownofValheim` prefab matching, local `Inventory.GetEquippedItems` with
   `ItemDrop.ItemData.m_dropPrefab`, remote `ZDOVars.s_helmetItem` hash through
   `ObjectDB.GetItemPrefab`, the `FearRules.Input.TargetWearsCrown` gate,
-  `ItemDrop.ItemData.m_dropPrefab` on the local equipped-items path, and the Crown guards on all
-  four patches (including the `FindEnemy` vanilla fallback, target drop, retaliation maintenance and
-  attack logs) through `EnemyFear.IsActiveFor` and `EnemyFear.HasUncrownedPlayer`.
+  `ItemDrop.ItemData.m_dropPrefab` on the local equipped-items path, and the Crown guards on the
+  four fear and retaliation patches (including the `FindEnemy` vanilla fallback, target drop,
+  retaliation maintenance and attack logs) through `EnemyFear.IsActiveFor` and
+  `EnemyFear.HasUncrownedPlayer`. It also checks the armor-change trigger: the six declared
+  Harmony patch targets include `Humanoid.EquipItem` and `Humanoid.UnequipItem`, both postfixes
+  call `ArmorBiomeScore.NotifyLocalArmorChanged`, the message and log checks read
+  `_localArmorVersion` before `GetPlayerArmorResult`, `NotifyLocalArmorChanged` removes the cached
+  result for armor items only, and `GetEnemyBiome` caches the origin biome once without a time
+  check and retries `Unknown` or position-based results.
 - Loading chain checks against the Gale `dev` profile: the plugin has one valid `BepInPlugin` entry
   point deriving from `BepInEx.BaseUnityPlugin`, all 14 NCalc runtime dependency DLLs are embedded
   in `WeakEnemiesIgnoreYou.dll` as `WeakEnemiesIgnoreYou.Dependencies.<file>` manifest resources
@@ -1790,12 +1822,20 @@ targeting.
   (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (5 s). Config reload and
   biome refresh can therefore lag up to 1 s and 5 s. `Awake` sets `_nextConfigCheckTime` and
   `_nextBiomeRefreshTime`.
-- `ArmorBiomeScore.ShowArmorMessageIfEnabled` compares the cached `PlayerArmorResult` reference
-  and the `ArmorBiomeConfig.GetChangeMessageSignature()` reference stored in the per-player
-  `ArmorMessageState` (`Result`, `SettingsSignature`) and returns before `GetArmorSignature` when
-  both are unchanged. `GetChangeMessageSignature` caches its joined string and rebuilds it only
-  when the margin, raw `ArmorBiomeLocalizedNames` value, a message template or the `ActiveOrder`
-  array reference changes, so the per-frame message check allocates nothing.
+- `ArmorBiomeScore.ShowArmorMessageIfEnabled` compares the message generation, the local
+  `_localArmorVersion` and the `ArmorBiomeConfig.GetChangeMessageSignature()` reference stored in
+  the per-player `ArmorMessageState` (`Generation`, `ArmorVersion`, `SettingsSignature`) and
+  returns before calling `GetPlayerArmorResult` when all three are unchanged.
+  `GetChangeMessageSignature` caches its joined string and rebuilds it only when the margin, raw
+  `ArmorBiomeLocalizedNames` value, a message template or the `ActiveOrder` array reference
+  changes, so the per-frame message check allocates nothing and does not read the armor result.
+  `LogArmorDetailsIfEnabled` entry point uses the same pattern with `ArmorLogState` (`Generation`,
+  `ArmorVersion`, `Order`).
+- `NotifyLocalArmorChanged(character, item)` increments `_localArmorVersion` and removes the local
+  player entry from `ArmorBiomeScore.Cache` when an armor item is equipped or unequipped. The two
+  Harmony postfixes on `Humanoid.EquipItem` and `Humanoid.UnequipItem` call it; it ignores remote
+  players, non-armor items and null items. The armor message and the armor log are refreshed on the
+  next `Update` without polling the armor result each frame.
 - `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks and runs the
   `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
   cooking stations, spawn lists, plants and beehives) at most once per `IndexRefreshInterval`
@@ -1811,9 +1851,23 @@ targeting.
   `EnemyFear.IsFeared` when the current target is not a `Player`, so monster-vs-monster targets
   skip the fear evaluation; player targets still run the full evaluation every frame.
 - `EnemyFear.GetOriginBiome` still calls `GetComponent<ZNetView>()`, `ZDO.GetVec3`, `ZDO.IsValid`
-  and `WorldGenerator.GetBiome` (fixed by the patch IL tests); the cost is bounded by the 5 s
-  `EnemyCacheDuration` in `ArmorBiomeScore.GetEnemyBiome`.
+  and `WorldGenerator.GetBiome` (fixed by the patch IL tests); `ArmorBiomeScore.GetEnemyBiome`
+  caches the resolved origin biome once per enemy in the weak-keyed `EnemyCache` without a time
+  check, so the lookup runs once per enemy lifetime (and again only while the biome is `Unknown` or
+  no ZDO spawn point is stored). `EnemyFear.HasFixedSpawnPoint` adds one ZDO spawn point presence
+  check on that first resolution.
 - The Debug build with these changes hot-reloaded cleanly in the live Gale `dev` session
   (`WeakEnemiesIgnoreYou 0.1.0 loaded.`, `Registered console command`, no patch exception). Steady
   Lag Meter windows after the reload show about 59.7 fps; the per-mod share was not isolated (the
   `scripts: Script Engine` line covers every script plugin).
+- Live check in the Gale `dev` profile (2026-12-24 22:40, world `test1`, Debug DLL copied to
+  `BepInEx/scripts/WeakEnemiesIgnoreYou`): `LogOutput.log` shows the Script Engine plugin load,
+  `WeakEnemiesIgnoreYou 0.1.0 loaded.` and no patch exception. Equipping and unequipping
+  `ArmorWolfChest` through the Valheim MCP `equip_item`/`unequip_item` tools (which call
+  `Humanoid.EquipItem`/`UnequipItem`) refreshed the armor ingredient log when it was temporarily
+  enabled (3 pieces, 4 pieces, 3 pieces) and showed the top-left biome message again after the
+  unequip (`Non-aggressive biomes: Meadows, Black Forest` / `Aggressive biomes: Swamp, Mountain,
+  Plains, Mistlands, Ashlands, Deep North`). The four equipped pieces (`ArmorWolfChest`,
+  `HelmetDrake`, `CapeWolf`, `ArmorWolfLegs`), player position and health were restored, and the
+  profile config file was restored byte for byte (`ArmorIngredientLogs = false`). The enemy origin
+  biome cache was not observed separately in game.

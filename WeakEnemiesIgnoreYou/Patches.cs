@@ -191,4 +191,34 @@ internal static class Patches
             EnemyFear.LogRetaliationAttack(__instance, player);
         }
     }
+
+    /// <summary>
+    /// Signals the armor result cache after the player equips an item, so the
+    /// armor message and the armor log refresh on an armor change instead of
+    /// reading the armor result every frame. ArmorBiomeScore accepts only the
+    /// local player and armor items and never changes targeting.
+    /// </summary>
+    [HarmonyPatch(typeof(Humanoid), "EquipItem")]
+    internal static class Humanoid_EquipItem_NotifyArmorChanged
+    {
+        private static void Postfix(Humanoid __instance, ItemDrop.ItemData item)
+        {
+            ArmorBiomeScore.NotifyLocalArmorChanged(__instance, item);
+        }
+    }
+
+    /// <summary>
+    /// Signals the armor result cache after the player unequips an item, so
+    /// the armor message and the armor log refresh on an armor change instead
+    /// of reading the armor result every frame. ArmorBiomeScore accepts only
+    /// the local player and armor items and never changes targeting.
+    /// </summary>
+    [HarmonyPatch(typeof(Humanoid), "UnequipItem")]
+    internal static class Humanoid_UnequipItem_NotifyArmorChanged
+    {
+        private static void Postfix(Humanoid __instance, ItemDrop.ItemData item)
+        {
+            ArmorBiomeScore.NotifyLocalArmorChanged(__instance, item);
+        }
+    }
 }
