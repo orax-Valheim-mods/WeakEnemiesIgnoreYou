@@ -17,6 +17,8 @@ namespace WeakEnemiesIgnoreYou;
 internal static class ArmorBiomeScore
 {
     private const float CacheDuration = 0.25f;
+    private const float EnemyCacheDuration = 5f;
+    private const float IndexRefreshInterval = 5f;
 
     private static readonly Dictionary<Character, CachedBiome> Cache =
         new Dictionary<Character, CachedBiome>();
@@ -42,12 +44,16 @@ internal static class ArmorBiomeScore
     private static int _armorLogsGeneration;
     private static bool _armorMessageWasActive;
     private static int _armorMessageGeneration;
+    private static float _nextIndexRefreshTime;
 
     private struct CachedBiome
     {
         public float Time;
         public string Biome;
         public PlayerArmorResult Result;
+        public long EquipmentSignature;
+        public string[] Order;
+        public IngredientBiomeIndex Index;
     }
 
     internal sealed class PlayerArmorResult
@@ -66,6 +72,8 @@ internal static class ArmorBiomeScore
     {
         public string Signature;
         public int Generation;
+        public PlayerArmorResult Result;
+        public string SettingsSignature;
     }
 
     /// <summary>
@@ -97,7 +105,7 @@ internal static class ArmorBiomeScore
         float now = Time.time;
         if (
             !EnemyCache.TryGetValue(ai, out CachedBiome cached)
-            || now - cached.Time >= CacheDuration
+            || now - cached.Time >= EnemyCacheDuration
         )
         {
             cached = new CachedBiome { Time = now, Biome = EnemyFear.GetOriginBiome(ai) };
@@ -165,15 +173,24 @@ internal static class ArmorBiomeScore
             _armorMessageGeneration++;
         }
         PlayerArmorResult result = GetPlayerArmorResult(player);
-        string signature = GetArmorSignature(result);
+        string settingsSignature = ArmorBiomeConfig.GetChangeMessageSignature();
         ArmorMessageState state = ArmorMessageStates.GetOrCreateValue(player);
         if (
             state.Generation == _armorMessageGeneration
-            && string.Equals(state.Signature, signature, StringComparison.Ordinal)
+            && ReferenceEquals(state.Result, result)
+            && ReferenceEquals(state.SettingsSignature, settingsSignature)
         )
             return;
+        string signature = GetArmorSignature(result);
+        bool unchanged =
+            state.Generation == _armorMessageGeneration
+            && string.Equals(state.Signature, signature, StringComparison.Ordinal);
         state.Generation = _armorMessageGeneration;
         state.Signature = signature;
+        state.Result = result;
+        state.SettingsSignature = settingsSignature;
+        if (unchanged)
+            return;
         hud.ShowMessage(
             MessageHud.MessageType.TopLeft,
             FormatBiomeMessage(result),
@@ -260,8 +277,17 @@ internal static class ArmorBiomeScore
     private static PlayerArmorResult GetPlayerArmorResult(Player player)
     {
         float now = Time.time;
-        if (Cache.TryGetValue(player, out CachedBiome cached) && now - cached.Time < CacheDuration)
-            return cached.Result;
+        if (Cache.TryGetValue(player, out CachedBiome cached))
+        {
+            if (now - cached.Time < CacheDuration)
+                return cached.Result;
+            if (player == Player.m_localPlayer && CanReuseLocalResult(player, cached))
+            {
+                cached.Time = now;
+                Cache[player] = cached;
+                return cached.Result;
+            }
+        }
 
         PlayerArmorResult result = ComputePlayerBiome(player);
         if (Cache.Count > 256)
@@ -271,8 +297,82 @@ internal static class ArmorBiomeScore
             Time = now,
             Biome = result != null ? result.Biome : null,
             Result = result,
+            EquipmentSignature =
+                player == Player.m_localPlayer ? GetEquipmentSignature(player) : 0L,
+            Order = ArmorBiomeConfig.ActiveOrder,
+            Index = GetIngredientIndex(),
         };
         return result;
+    }
+
+    /// <summary>
+    /// True when the cached local player result is still valid: the equipped
+    /// armor, the biome order and the ingredient index are unchanged. Avoids
+    /// rebuilding recipes, sets and piece entries when nothing changed.
+    /// </summary>
+    private static bool CanReuseLocalResult(Player player, CachedBiome cached)
+    {
+        if (!ReferenceEquals(cached.Order, ArmorBiomeConfig.ActiveOrder))
+            return false;
+        if (!ReferenceEquals(cached.Index, GetIngredientIndex()))
+            return false;
+        return cached.EquipmentSignature == GetEquipmentSignature(player);
+    }
+
+    /// <summary>
+    /// Allocation-free hash of the equipped armor item data read by
+    /// ComputePlayerBiome and GetPieceName: item type, piece prefab name and
+    /// shared name (recipe lookup key). Keep this in sync when the armor
+    /// calculation starts reading another item field.
+    /// </summary>
+    private static long GetEquipmentSignature(Player player)
+    {
+        Inventory inventory = player != null ? player.GetInventory() : null;
+        if (inventory == null)
+            return 0L;
+        List<ItemDrop.ItemData> items = inventory.GetAllItems();
+        if (items == null)
+            return 0L;
+        unchecked
+        {
+            ulong hash = 14695981039346656037UL;
+            for (int i = 0; i < items.Count; i++)
+            {
+                ItemDrop.ItemData item = items[i];
+                if (
+                    item == null
+                    || !item.m_equipped
+                    || item.m_shared == null
+                    || ItemCategoryAdapter.GetCategory(item.m_shared.m_itemType)
+                        != GearRules.ItemCategory.Armor
+                )
+                    continue;
+                string pieceName = GetPieceName(item);
+                for (int c = 0; c < pieceName.Length; c++)
+                {
+                    hash ^= pieceName[c];
+                    hash *= 1099511628211UL;
+                }
+                hash ^= (ulong)'=';
+                hash *= 1099511628211UL;
+                string sharedName = item.m_shared.m_name;
+                if (sharedName != null)
+                {
+                    for (int c = 0; c < sharedName.Length; c++)
+                    {
+                        hash ^= sharedName[c];
+                        hash *= 1099511628211UL;
+                    }
+                }
+                hash ^= (ulong)';';
+                hash *= 1099511628211UL;
+                hash ^= (ulong)(int)item.m_shared.m_itemType;
+                hash *= 1099511628211UL;
+                hash ^= (ulong)':';
+                hash *= 1099511628211UL;
+            }
+            return (long)hash;
+        }
     }
 
     /// <summary>
@@ -302,6 +402,10 @@ internal static class ArmorBiomeScore
             Time = Time.time,
             Biome = result.Biome,
             Result = result,
+            EquipmentSignature =
+                player == Player.m_localPlayer ? GetEquipmentSignature(player) : 0L,
+            Order = ArmorBiomeConfig.ActiveOrder,
+            Index = GetIngredientIndex(),
         };
         return result;
     }
@@ -497,6 +601,18 @@ internal static class ArmorBiomeScore
         int recipeCount = db.m_recipes != null ? db.m_recipes.Count : 0;
         int prefabCount = scene.m_prefabs != null ? scene.m_prefabs.Count : 0;
         int vegetationCount = zone.m_vegetation != null ? zone.m_vegetation.Count : 0;
+        bool sameSources =
+            _index != null
+            && ReferenceEquals(_indexDatabase, db)
+            && ReferenceEquals(_indexScene, scene)
+            && ReferenceEquals(_indexZone, zone)
+            && _indexRecipeCount == recipeCount
+            && _indexPrefabCount == prefabCount
+            && _indexVegetationCount == vegetationCount;
+        float now = Time.time;
+        if (sameSources && now < _nextIndexRefreshTime)
+            return _index;
+        _nextIndexRefreshTime = now + IndexRefreshInterval;
         string sourceSignature = GetIndexSourceSignature(
             out Smelter[] smelters,
             out Fermenter[] fermenters,
@@ -506,13 +622,7 @@ internal static class ArmorBiomeScore
             out Beehive[] beehives
         );
         if (
-            _index != null
-            && ReferenceEquals(_indexDatabase, db)
-            && ReferenceEquals(_indexScene, scene)
-            && ReferenceEquals(_indexZone, zone)
-            && _indexRecipeCount == recipeCount
-            && _indexPrefabCount == prefabCount
-            && _indexVegetationCount == vegetationCount
+            sameSources
             && string.Equals(_indexSourceSignature, sourceSignature, StringComparison.Ordinal)
         )
             return _index;

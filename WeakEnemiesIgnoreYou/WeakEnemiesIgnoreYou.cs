@@ -14,7 +14,8 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     public const string PluginGUID = "orax.WeakEnemiesIgnoreYou";
     public const string PluginName = "WeakEnemiesIgnoreYou";
     public const string PluginVersion = "0.1.0";
-    private const float BiomeRefreshInterval = 1f;
+    private const float ConfigCheckInterval = 1f;
+    private const float BiomeRefreshInterval = 5f;
 
     internal static ManualLogSource Log;
 
@@ -24,6 +25,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     internal static ConfigEntry<string> CommandName;
 
     private static float _nextBiomeRefreshTime;
+    private float _nextConfigCheckTime;
     private Harmony _harmony;
     private DateTime _configWriteTimeUtc;
     private GUIStyle _pauseMessageStyle;
@@ -80,6 +82,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         GearScore.ReloadFormula();
         ArmorBiomeConfig.ReloadBiomeOrder(knownBiomes);
         ConsoleCommands.Refresh();
+        _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
         _nextBiomeRefreshTime = Time.unscaledTime + BiomeRefreshInterval;
         EnemyFear.Initialize();
         _harmony = new Harmony(PluginGUID);
@@ -107,29 +110,33 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
 
     private void Update()
     {
-        DateTime writeTime = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
-        if (writeTime != DateTime.MinValue && writeTime != _configWriteTimeUtc)
+        if (Time.unscaledTime >= _nextConfigCheckTime)
         {
-            _configWriteTimeUtc = writeTime;
-            try
+            _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
+            DateTime writeTime = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+            if (writeTime != DateTime.MinValue && writeTime != _configWriteTimeUtc)
             {
-                Config.Reload();
-                GearScore.ReloadFormula();
-                if (ArmorBiomeConfig.ReloadBiomeOrder(BiomeCatalog.GetKnownBiomeNames()))
-                    _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
-                ConsoleCommands.Refresh();
-                Log.LogInfo(
-                    $"Configuration reloaded. Enabled={Enabled.Value}, ExcludeBosses={ExcludeBosses.Value}, "
-                        + $"ExcludeDungeons={ExcludeDungeons.Value}, "
-                        + $"DetailedLogs={DiagnosticConfig.DetailedLogs.Value}, "
-                        + $"ScoreMethod={ScoringConfig.Method.Value}, "
-                        + $"{ScoringConfig.FormatLogFields()}, "
-                        + $"CommandName={CommandName.Value}"
-                );
-            }
-            catch (Exception ex)
-            {
-                Log.LogWarning($"Could not reload configuration: {ex.Message}");
+                _configWriteTimeUtc = writeTime;
+                try
+                {
+                    Config.Reload();
+                    GearScore.ReloadFormula();
+                    if (ArmorBiomeConfig.ReloadBiomeOrder(BiomeCatalog.GetKnownBiomeNames()))
+                        _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+                    ConsoleCommands.Refresh();
+                    Log.LogInfo(
+                        $"Configuration reloaded. Enabled={Enabled.Value}, ExcludeBosses={ExcludeBosses.Value}, "
+                            + $"ExcludeDungeons={ExcludeDungeons.Value}, "
+                            + $"DetailedLogs={DiagnosticConfig.DetailedLogs.Value}, "
+                            + $"ScoreMethod={ScoringConfig.Method.Value}, "
+                            + $"{ScoringConfig.FormatLogFields()}, "
+                            + $"CommandName={CommandName.Value}"
+                    );
+                }
+                catch (Exception ex)
+                {
+                    Log.LogWarning($"Could not reload configuration: {ex.Message}");
+                }
             }
         }
 

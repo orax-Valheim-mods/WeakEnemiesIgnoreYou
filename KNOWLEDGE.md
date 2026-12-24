@@ -219,7 +219,7 @@ the Gale `dev` profile.
   `BiomeOrder.Value` with the live names, updates `AcceptedBiomes`, keeps the effective order in
   `ArmorBiomeConfig.ActiveOrder` and stores the catalog signature. `Update` calls
   `ArmorBiomeConfig.ReloadBiomeOrder` after `Config.Reload()` and polls
-  `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged` once per second (`Time.unscaledTime`); when
+  `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged` every 5 seconds (`Time.unscaledTime`); when
   the catalog signature changes, it re-applies `BiomeOrder` and logs
   `Biome list changed. BiomeOrder=<order>` if the effective order changed. An invalid value logs
   `Invalid BiomeOrder: <error> Falling back to the default order.` and falls back to the default
@@ -335,14 +335,20 @@ the Gale `dev` profile.
   without patch exception); in-game dynamic biome behavior was not exercised from the assistant
   session.
 - Caching mirrors `GearScore`: `ArmorBiomeScore` caches the detailed `PlayerArmorResult` (final
-  biome and sorted piece entries) per `Character` and the enemy biome string per `MonsterAI` for
-  0.25 s (`Time.time`), clearing the dictionary above 256 entries. `GetPlayerArmorResult` computes
-  and caches the result; `GetPlayerBiome(Character)` returns its biome and triggers the optional
-  armor detail log, and `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same
-  cached names; `GetEnemyBiome` uses `EnemyFear.GetOriginBiome(ai)`. `GetPlayerRank` and
-  `GetEnemyRank` delegate to those biome getters and return
-  `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so changing `BiomeOrder` or the
-  equipped armor takes effect after at most 0.25 s.
+  biome and sorted piece entries) per `Character` for 0.25 s (`Time.time`) and the enemy origin
+  biome string per `MonsterAI` for 5 s (`EnemyCacheDuration`, the spawn point and its biome are
+  fixed for the enemy lifetime), clearing the dictionaries above 256 entries. When the 0.25 s
+  entry of the local player expires, `GetPlayerArmorResult` calls `CanReuseLocalResult`: it
+  recomputes only when the equipped armor signature (`GetEquipmentSignature`, an allocation-free
+  FNV hash over equipped armor item type, piece prefab name and shared name read from
+  `Inventory.GetAllItems()`),
+  the `ActiveOrder` array reference or the `IngredientBiomeIndex` reference changed; otherwise it
+  only refreshes the entry time and returns the same `PlayerArmorResult` object. `GetPlayerBiome`
+  (Character) returns its biome and triggers the optional armor detail log, and
+  `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names;
+  `GetEnemyBiome` uses `EnemyFear.GetOriginBiome(ai)`. `GetPlayerRank` and `GetEnemyRank` delegate
+  to those biome getters and return `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so
+  changing `BiomeOrder` or the equipped armor takes effect after at most 0.25 s.
 - `FearRules.Input` is method-agnostic: the adapters fill `PlayerStronger` and
   `ScoringFailureReason`; `FearRules.ShouldFear` keeps the shared gates (enabled, living non-tamed
   non-boss hostile player target, player not wearing `HelmetCrownofValheim`) and returns
@@ -1776,3 +1782,38 @@ current equipment immediately and prints to the in-game console and the BepInEx 
 command name reloads the command registration; a name already used by another command is not
 registered and logs a warning. The command only reads the armor calculation and never changes
 targeting.
+
+## Performance
+
+- `Plugin.Update` polls the config file timestamp (`ReadConfigWriteTimeUtc`) at most once per
+  `ConfigCheckInterval` (1 s, `Time.unscaledTime`) instead of every frame; the biome catalog poll
+  (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (5 s). Config reload and
+  biome refresh can therefore lag up to 1 s and 5 s. `Awake` sets `_nextConfigCheckTime` and
+  `_nextBiomeRefreshTime`.
+- `ArmorBiomeScore.ShowArmorMessageIfEnabled` compares the cached `PlayerArmorResult` reference
+  and the `ArmorBiomeConfig.GetChangeMessageSignature()` reference stored in the per-player
+  `ArmorMessageState` (`Result`, `SettingsSignature`) and returns before `GetArmorSignature` when
+  both are unchanged. `GetChangeMessageSignature` caches its joined string and rebuilds it only
+  when the margin, raw `ArmorBiomeLocalizedNames` value, a message template or the `ActiveOrder`
+  array reference changes, so the per-frame message check allocates nothing.
+- `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks and runs the
+  `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
+  cooking stations, spawn lists, plants and beehives) at most once per `IndexRefreshInterval`
+  (5 s, `Time.time`) while the object instances and counts are unchanged; a changed object
+  instance or count still rebuilds immediately.
+- `BiomeRules.GetRank` uses `NormalizedEquals`, an allocation-free comparison that ignores outer
+  whitespace, inner spaces, hyphens and underscores and matches case-insensitively, instead of
+  building normalized strings on every rank lookup. `HasNameText` keeps the previous behavior
+  that a biome name with no name character (for example `"-_-"`) has rank -1.
+- `ScoringConfig.ResolveCurrentMethod` caches the resolved `IScoringMethod` until the
+  `ScoreMethod` value changes.
+- `Patches.MonsterAI_UpdateTarget_DropFearedTarget.Prefix` returns before the crown check and
+  `EnemyFear.IsFeared` when the current target is not a `Player`, so monster-vs-monster targets
+  skip the fear evaluation; player targets still run the full evaluation every frame.
+- `EnemyFear.GetOriginBiome` still calls `GetComponent<ZNetView>()`, `ZDO.GetVec3`, `ZDO.IsValid`
+  and `WorldGenerator.GetBiome` (fixed by the patch IL tests); the cost is bounded by the 5 s
+  `EnemyCacheDuration` in `ArmorBiomeScore.GetEnemyBiome`.
+- The Debug build with these changes hot-reloaded cleanly in the live Gale `dev` session
+  (`WeakEnemiesIgnoreYou 0.1.0 loaded.`, `Registered console command`, no patch exception). Steady
+  Lag Meter windows after the reload show about 59.7 fps; the per-mod share was not isolated (the
+  `scripts: Script Engine` line covers every script plugin).

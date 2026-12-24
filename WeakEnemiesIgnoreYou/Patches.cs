@@ -127,7 +127,7 @@ internal static class Patches
                 return;
 
             Character target = EnemyFear.GetTarget(__instance);
-            if (target == null || !EnemyFear.IsActiveFor(target))
+            if (target is not Player || !EnemyFear.IsActiveFor(target))
                 return;
 
             Character self = humanoid != null ? humanoid : __instance.GetComponent<Character>();

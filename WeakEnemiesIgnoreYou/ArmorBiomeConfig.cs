@@ -121,6 +121,12 @@ internal static class ArmorBiomeConfig
     public static string[] ActiveOrder { get; private set; }
 
     private static string _biomeCatalogSignature = "";
+    private static string _changeMessageSignature;
+    private static int _changeSignatureMargin = int.MinValue;
+    private static string _changeSignatureMode;
+    private static string _changeSignatureNonAggressive;
+    private static string _changeSignatureAggressive;
+    private static string[] _changeSignatureOrder;
 
     public static void Bind(ConfigFile config, string[] knownBiomes)
     {
@@ -328,18 +334,40 @@ internal static class ArmorBiomeConfig
     /// Returns a signature of the live settings used to format the on-screen
     /// ArmorBiome messages. A change to the margin, biome name mode, either
     /// message template or BiomeOrder changes the signature so the
-    /// armor-change message is shown again with the new content.
+    /// armor-change message is shown again with the new content. The joined
+    /// string is cached and rebuilt only when a raw setting value changes, so
+    /// the per-frame message check does not allocate.
     /// </summary>
     public static string GetChangeMessageSignature()
     {
-        return string.Join(
+        int margin = GetMargin();
+        string mode = LocalizedNames != null ? LocalizedNames.Value : null;
+        string nonAggressive = NonAggressiveMessage != null ? NonAggressiveMessage.Value : null;
+        string aggressive = AggressiveMessage != null ? AggressiveMessage.Value : null;
+        string[] order = ActiveOrder;
+        if (
+            _changeMessageSignature != null
+            && margin == _changeSignatureMargin
+            && ReferenceEquals(mode, _changeSignatureMode)
+            && ReferenceEquals(nonAggressive, _changeSignatureNonAggressive)
+            && ReferenceEquals(aggressive, _changeSignatureAggressive)
+            && ReferenceEquals(order, _changeSignatureOrder)
+        )
+            return _changeMessageSignature;
+        _changeSignatureMargin = margin;
+        _changeSignatureMode = mode;
+        _changeSignatureNonAggressive = nonAggressive;
+        _changeSignatureAggressive = aggressive;
+        _changeSignatureOrder = order;
+        _changeMessageSignature = string.Join(
             "|",
-            GetMargin().ToString(),
+            margin.ToString(),
             GetBiomeNamesMode(),
             GetNonAggressiveMessage() ?? "",
             GetAggressiveMessage() ?? "",
-            string.Join(",", ActiveOrder ?? Array.Empty<string>())
+            string.Join(",", order ?? Array.Empty<string>())
         );
+        return _changeMessageSignature;
     }
 
     /// <summary>

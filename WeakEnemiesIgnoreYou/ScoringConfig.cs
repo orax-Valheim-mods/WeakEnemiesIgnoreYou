@@ -1,3 +1,4 @@
+using System;
 using BepInEx.Configuration;
 
 namespace WeakEnemiesIgnoreYou;
@@ -19,6 +20,9 @@ internal static class ScoringConfig
 
     public static ConfigEntry<string> Method { get; private set; }
 
+    private static string _resolvedMethodText;
+    private static IScoringMethod _resolvedMethod;
+
     public static void Bind(ConfigFile config, string[] knownBiomes)
     {
         Method = config.Bind(
@@ -38,7 +42,15 @@ internal static class ScoringConfig
 
     public static IScoringMethod ResolveCurrentMethod()
     {
-        return ScoringMethods.Resolve(Method != null ? Method.Value : null);
+        string configured = Method != null ? Method.Value : null;
+        if (
+            _resolvedMethod != null
+            && string.Equals(configured, _resolvedMethodText, StringComparison.Ordinal)
+        )
+            return _resolvedMethod;
+        _resolvedMethodText = configured;
+        _resolvedMethod = ScoringMethods.Resolve(configured);
+        return _resolvedMethod;
     }
 
     public static string FormatLogFields()

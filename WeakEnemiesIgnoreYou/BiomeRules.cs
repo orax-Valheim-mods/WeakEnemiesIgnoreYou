@@ -83,20 +83,66 @@ internal static class BiomeRules
     /// </summary>
     public static int GetRank(string[] order, string biomeName)
     {
-        if (order == null || string.IsNullOrWhiteSpace(biomeName))
+        if (order == null || !HasNameText(biomeName))
             return -1;
-        string key = NormalizeKey(biomeName);
-        if (key.Length == 0)
-            return -1;
+        // Allocation-free comparison per call: biome lookups run on every
+        // targeting check, so NormalizeKey must not create strings here.
         for (int i = 0; i < order.Length; i++)
         {
-            if (
-                order[i] != null
-                && string.Equals(NormalizeKey(order[i]), key, StringComparison.OrdinalIgnoreCase)
-            )
+            if (order[i] != null && NormalizedEquals(order[i], biomeName))
                 return i;
         }
         return -1;
+    }
+
+    private static bool HasNameText(string name)
+    {
+        if (string.IsNullOrEmpty(name))
+            return false;
+        for (int i = 0; i < name.Length; i++)
+        {
+            if (!char.IsWhiteSpace(name[i]) && !IsNameSeparator(name[i]))
+                return true;
+        }
+        return false;
+    }
+
+    private static bool NormalizedEquals(string left, string right)
+    {
+        if (left == null || right == null)
+            return false;
+        int leftIndex = 0;
+        int leftEnd = left.Length - 1;
+        while (leftIndex <= leftEnd && char.IsWhiteSpace(left[leftIndex]))
+            leftIndex++;
+        while (leftEnd >= leftIndex && char.IsWhiteSpace(left[leftEnd]))
+            leftEnd--;
+        int rightIndex = 0;
+        int rightEnd = right.Length - 1;
+        while (rightIndex <= rightEnd && char.IsWhiteSpace(right[rightIndex]))
+            rightIndex++;
+        while (rightEnd >= rightIndex && char.IsWhiteSpace(right[rightEnd]))
+            rightEnd--;
+        while (true)
+        {
+            while (leftIndex <= leftEnd && IsNameSeparator(left[leftIndex]))
+                leftIndex++;
+            while (rightIndex <= rightEnd && IsNameSeparator(right[rightIndex]))
+                rightIndex++;
+            bool leftDone = leftIndex > leftEnd;
+            bool rightDone = rightIndex > rightEnd;
+            if (leftDone || rightDone)
+                return leftDone && rightDone;
+            if (char.ToUpperInvariant(left[leftIndex]) != char.ToUpperInvariant(right[rightIndex]))
+                return false;
+            leftIndex++;
+            rightIndex++;
+        }
+    }
+
+    private static bool IsNameSeparator(char value)
+    {
+        return value == ' ' || value == '-' || value == '_';
     }
 
     private static Dictionary<string, string> BuildAcceptedMap(IEnumerable<string> acceptedBiomes)
