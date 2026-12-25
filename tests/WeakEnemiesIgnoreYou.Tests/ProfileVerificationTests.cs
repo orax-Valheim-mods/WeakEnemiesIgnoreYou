@@ -480,6 +480,14 @@ internal static class ProfileVerificationTests
                     "Crown of Valheim state",
                     StringComparison.Ordinal
                 )
+                && scoringCacheDescription.Contains(
+                    "uncrowned loaded player",
+                    StringComparison.Ordinal
+                )
+                && scoringCacheDescription.Contains(
+                    "change in the loaded players",
+                    StringComparison.Ordinal
+                )
                 && scoringCacheDescription.Contains("Default 1", StringComparison.Ordinal)
                 && scoringCacheDescription.Contains("0.05 to 10", StringComparison.Ordinal)
                 && scoringCacheDescription.Contains(
@@ -542,9 +550,19 @@ internal static class ProfileVerificationTests
         );
         var requestArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "RequestLocalArmorRefresh");
         Check.True(
-            "RequestLocalArmorRefresh clears cached armor results so new settings apply on the refresh",
+            "RequestLocalArmorRefresh drops only the local player armor result so new settings apply on the refresh",
             HasStaticField(requestArmorRefresh, ArmorBiomeScoreType, "Cache")
-                && requestArmorRefresh.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Clear")
+                && requestArmorRefresh.Any(i =>
+                    i.OpCode == "ldsfld"
+                    && i.TargetType == "Player"
+                    && i.TargetMember == "m_localPlayer"
+                )
+                && requestArmorRefresh.Any(i =>
+                    i.OpCode == "callvirt" && i.TargetMember == "Remove"
+                )
+                && !requestArmorRefresh.Any(i =>
+                    i.OpCode == "callvirt" && i.TargetMember == "Clear"
+                )
         );
         Check.Equal<int?>(
             "ArmorBiomeConfig binds ArmorBiomeMargin in the Scoring section with default 2",

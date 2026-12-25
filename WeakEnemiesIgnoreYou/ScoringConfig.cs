@@ -20,11 +20,12 @@ internal static class ScoringConfig
     public const string CacheDurationDescription =
         "Time in seconds a cached scoring result is kept before the mod reads equipment and "
         + "character stats again. Applies to gear scores (ScoreFormula), armor biome results "
-        + "(ArmorBiome) and Crown of Valheim state. Equipping or unequipping an item on the local "
-        + "player refreshes the local player at once; other changes, such as another mod changing "
-        + "equipped items directly, enemy health or replicated remote equipment, apply after at "
-        + "most this delay. Lower values update faster and do more work. Default 1. Shown as a "
-        + "0.05 to 10 slider; values outside the range are clamped.";
+        + "(ArmorBiome), Crown of Valheim state and the cached check for an uncrowned loaded "
+        + "player. Equipping or unequipping an item on the local player refreshes the local player "
+        + "at once; a change in the loaded players drops that check at once; other changes, such "
+        + "as another mod changing equipped items directly, enemy health or replicated remote "
+        + "equipment, apply after at most this delay. Lower values update faster and do more "
+        + "work. Default 1. Shown as a 0.05 to 10 slider; values outside the range are clamped.";
     public const string MethodDescription =
         "Scoring method used to decide whether an enemy fears the player. ArmorBiome "
         + "(default) ignores ScoreFormula and uses the highest biome among the recipes "

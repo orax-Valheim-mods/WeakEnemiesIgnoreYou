@@ -66,8 +66,8 @@ the Gale `dev` profile.
     `Initialize()`, called by `Awake` before `PatchAll()`, so the field ref is built at plugin load
     and a missing field fails visibly at startup.
   - `Patches.MonsterAI_UpdateTarget_DropFearedTarget.Prefix`: reads `Enabled` once, then calls
-    `EnemyFear.IsActiveFor(player, enabled, out crown)` so the crown state is read once, and passes
-    both values to `EnemyFear.IsFeared(ai, self, player, enabled, crown)`. A crowned target is never
+    `EnemyFear.IsActiveFor(player, enabled, out TargetGate)` so the crown state is read once, and
+    passes the gate to `EnemyFear.IsFeared(ai, self, player, in gate)`. A crowned target is never
     dropped or calmed by the mod.
   - `Patches.MonsterAI_OnDamaged_Retaliation.Prefix`: reads `Enabled`, then returns when
     `EnemyFear.IsActiveFor(player)` is false before recording retaliation and setting the target (no
@@ -75,25 +75,30 @@ the Gale `dev` profile.
   - `Patches.MonsterAI_DoAttack_RetaliationLog.Postfix`: reads `Enabled`, then returns when
     `EnemyFear.IsActiveFor(player)` is false before `LogRetaliationAttack` (no attack log for a
     crowned target).
-  - `EnemyFear.IsFeared` (first overload), `EnemyFear.ShouldFear` and `EnemyFear.IsActiveFor` read
-    `Enabled`, read `CrownEquipment.IsEquipped(player)` once and pass `enabled`/`crown` into
-    `EnemyFear.BuildInput(ai, self, player, enabled, crown, selfInDungeon)`, which sets
-    `FearRules.Input.TargetWearsCrown` without reading them again; `FearRules.ShouldFear` returns
-    false when either gate is false.
+  - `EnemyFear` reads `Enabled` and the crown state through `ReadGate(player)`, which returns a
+    `TargetGate` (readonly struct with `Enabled` and `Crown`). `IsFeared`, `ShouldFear`,
+    `IsActiveFor(player, enabled, out TargetGate)` and the `FindEnemy` loop pass that value to
+    `EnemyFear.BuildInput(ai, self, player, in TargetGate, selfInDungeon)`, which sets
+    `FearRules.Input.TargetWearsCrown` from `gate.Crown` without reading them again;
+    `FearRules.ShouldFear` returns false when either gate is false.
   - `EnemyFear.RecordRetaliation` and `IsRetaliating`: both check `IsActiveFor(attacker)` instead of
-    a crown-only guard, so they also respect `Enabled` directly. The eight behavioral `Enabled`
+    a crown-only guard, so they also respect `Enabled` directly. The six behavioral `Enabled`
     reads (the IL audit decodes each overload by its parameter count) are in the four fear and
-    retaliation patch entry points, the two `EnemyFear.IsFeared` overloads that read it,
-    `EnemyFear.ShouldFear` and `EnemyFear.IsActiveFor`; `OnDamaged` and `UpdateTarget` have
-    prefixes only.
+    retaliation patch entry points, `EnemyFear.ReadGate` and `EnemyFear.IsActiveFor(Character)`;
+    `OnDamaged` and `UpdateTarget` have prefixes only.
   - `EnemyFear.IsActiveFor(character)` = character non-null && `Enabled.Value` &&
-    !`CrownEquipment.IsEquipped(character)`. The overload `IsActiveFor(character, enabled, out crown)`
-    uses the caller's `Enabled` read and returns the crown flag. `EnemyFear.HasUncrownedPlayer()`
-    scans `Player.GetAllPlayers()` and returns true at the first non-crowned player; the result is
-    cached for `ScoringConfig.GetCacheDuration()` seconds (`_hasUncrownedPlayerCacheTime`, initial
-    `float.NegativeInfinity`) and `CrownEquipment.Invalidate` drops it through
-    `EnemyFear.InvalidateUncrownedPlayerCache()` so a local crown equip or unequip is immediate. A
-    remote player who joins, leaves or changes crown can be seen up to that delay later.
+    !`CrownEquipment.IsEquipped(character)`. The overload
+    `IsActiveFor(character, enabled, out TargetGate)` uses the caller's `Enabled` read and returns
+    the gate with the crown state. `EnemyFear.HasUncrownedPlayer()` scans `Player.GetAllPlayers()`
+    and returns true when a player has no crown; the result is cached for
+    `ScoringConfig.GetCacheDuration()` seconds in a `PlayerListSnapshotCache<Player>` (pure helper
+    file `PlayerListSnapshotCache.cs`, linked into the test project) together with a reference
+    snapshot of the player list, compared by reference in order, so a player joining, leaving,
+    being replaced or moving drops the cache on the next call without a new Harmony patch. The
+    predicate is the cached delegate `MatchesUncrownedPlayer` (`IsUncrownedPlayer`, which calls
+    `CrownEquipment.IsEquipped`), so a cache hit allocates nothing. `CrownEquipment.Invalidate`
+    drops the cache through `EnemyFear.InvalidateUncrownedPlayerCache()` so a local crown equip or
+    unequip is immediate; a remote crown change can still be seen up to the cache delay later.
   - `WeakEnemiesIgnoreYou.Awake`/`Update` read `Enabled.Value` only to print config load/reload
     logs; that output is identical to `Enabled=false` and does not change behavior. The mod declares
     seven Harmony patches: the four fear and retaliation patches plus the `Humanoid.EquipItem` and
@@ -442,8 +447,9 @@ the Gale `dev` profile.
   entries it drops keys whose Unity object is destroyed (`entry.Key == null`, Unity null-equals
   overload) and entries whose delay expired, rebuilds the dictionary with the survivors and evicts
   the oldest entries only when too many live, fresh entries remain. A busy world with more than 256
-  evaluated characters no longer clears the whole cache on every insert. The `Cache.Clear()` calls
-  in `RequestLocalArmorRefresh` remain intentional full invalidations. `GearScore.Get` and
+  evaluated characters no longer clears the whole cache on every insert. `RequestLocalArmorRefresh`
+  no longer clears the whole cache: it removes only the `Player.m_localPlayer` entry and marks the
+  local armor message and log for a refresh. `GearScore.Get` and
   `CrownEquipment.IsEquipped` use the same configurable delay for their per-character caches. When the entry of the local player
   expires, `GetPlayerArmorResult` calls `CanReuseLocalResult`: it recomputes only when the equipped
   armor signature (`GetEquipmentSignature`, an allocation-free FNV hash over equipped armor item
@@ -458,8 +464,8 @@ the Gale `dev` profile.
   gear changes apply immediately. Non-armor items then stop there. For armor items, the same method
   drops the local player entry from `CrownEquipment` (`CrownEquipment.Invalidate(character)`) so a
   Crown of Valheim equip or unequip changes the active mod state immediately, and calls
-  `ArmorBiomeScore.RequestLocalArmorRefresh()` to clear cached armor results and mark the armor
-  message and the armor log for one refresh on the next `Update`.
+  `ArmorBiomeScore.RequestLocalArmorRefresh()` to drop the local player armor result and mark the
+  armor message and the armor log for one refresh on the next `Update`.
 - The enemy origin biome and its biome-order rank are cached once per `MonsterAI` in `EnemyCache`
   (`ConditionalWeakTable<MonsterAI, EnemyBiomeCache>`, with `Biome`, `Order` and `Rank`) with no
   time limit, because the replicated ZDO `spawnpoint` key and its biome are fixed for the enemy
@@ -491,8 +497,9 @@ the Gale `dev` profile.
   when the `ActiveOrder` reference is unchanged. Changing `BiomeOrder` or the equipped armor
   therefore takes effect after at most `ScoringCacheDuration` seconds (default 1 s); equipped armor
   changes are detected immediately for the message and the log through `_localArmorVersion`, and
-  `RequestLocalArmorRefresh` clears cached armor results on armor, config, player-spawn and
-  biome-order events so new settings apply on the refresh.
+  `RequestLocalArmorRefresh` drops only the local player armor result on armor, config,
+  player-spawn and biome-order events so new settings apply to the local player on the refresh;
+  remote player results stay cached until their delay expires.
 - `FearRules.Input` is method-agnostic: the adapters fill `PlayerStronger` and
   `ScoringFailureReason`. `FearRules.PassesCheapGates` keeps the shared gates (enabled, living
   non-tamed non-boss hostile player target, player not wearing `HelmetCrownofValheim`, dungeon
@@ -501,7 +508,7 @@ the Gale `dev` profile.
   not stronger (falling back to `player is not stronger`). `GearRules.GetFailureReason` returns
   `player score not higher`; `ArmorBiomeRules.GetFailureReason` returns `unknown armor biome`,
   `unknown enemy origin biome` or `armor margin not reached`.
-  `EnemyFear.BuildInput(ai, self, player, enabled, crown, selfInDungeon)` fills the cheap fields
+  `EnemyFear.BuildInput(ai, self, player, in TargetGate, selfInDungeon)` fills the cheap fields
   first and calls `ShouldEvaluateScores`: when `Diagnostics/DetailedLogs` is off and a cheap gate
   fails, it returns without resolving the method or calling `Evaluate`, leaving `PlayerStronger`
   false; otherwise it resolves the current method with `ScoringConfig.ResolveCurrentMethod()` and
@@ -1328,8 +1335,8 @@ the Gale `dev` profile.
   `WeakEnemiesIgnoreYou 0.1.0 loaded.` with the user's current config (`Enabled=False`,
   `ScoreMethod=ArmorBiome`) and no patch exception.
 - Tests:
-  `dotnet run --project tests/WeakEnemiesIgnoreYou.Tests/WeakEnemiesIgnoreYou.Tests.csproj -c Release`
-  passes 790 checks. They cover the pure gear, formula, fear, biome, armor biome and crown rules
+  `dotnet run --project tests/WeakEnemiesIgnoreYou.Tests/WeakEnemiesIgnoreYou.Tests.csproj -c Debug`
+  passes 1243 checks. They cover the pure gear, formula, fear, biome, armor biome and crown rules
   (including retaliation regardless of gear until the enemy loses its target, and the absence of a
   fixed retaliation timer or vanilla timer resets, biome order parsing and single-bit filtering,
   armor biome ingredient mapping, highest biome, margin semantics and method routing,
@@ -1438,7 +1445,7 @@ The repository includes a command line test project (`tests/WeakEnemiesIgnoreYou
 without launching the game:
 
 ```
-dotnet run --project tests/WeakEnemiesIgnoreYou.Tests -c Release
+dotnet run --project tests/WeakEnemiesIgnoreYou.Tests -c Debug
 ```
 
 It runs three groups of checks:
@@ -2339,49 +2346,48 @@ targeting.
   old-build plugin session log: the Script Engine load line and the `ScoringCacheDuration` load
   line (`1216 passed, 2 failed`).
 
-## Performance changes (25 Dec 2026)
+## Performance work and follow-ups (25 Dec 2026)
 
-All items of the temporary performance list were applied; the list file was deleted. Behavior is
-unchanged except for the diagnostic option notes below. Not yet checked in a live game session:
-only the Debug build and the test project (`dotnet build -c Debug`, 1234 passed, 0 failed).
+The temporary performance list was fully applied and deleted; the details live in the body
+paragraphs above. Targeting and scoring behavior is unchanged. Only the Debug build and the test
+project ran (`dotnet build -c Debug`, tests with `-c Debug`, 1243 passed, 0 failed).
 
-- Dungeon exclusion (`EnemyFear`): `BeginSearch` checks `ExcludeDungeons` first (no lookup when
-  off), computes the dungeon state once per `FindEnemy` call into `SearchContext`, and
-  `IsInDungeonCached` caches it per `MonsterAI` for 1 s in a `ConditionalWeakTable`. An enemy moved
-  between the surface and a dungeon can keep the old classification for at most 1 s.
-- `BaseAI.FindEnemy` prefix: `EnemyFear.CanEverFear` returns true early for a dead, tamed, excluded
-  boss or excluded dungeon enemy, so the vanilla `BaseAI.FindEnemy` runs directly. In the filtered
-  loop the sleeping and sensing checks now run before `EnemyFear.IsFeared`, so only sensed
-  candidates build a fear input. Targeting is identical. With `Diagnostics/DetailedLogs` on, fewer
-  enemy/player pairs are logged: only sensed candidates reach the diagnostic, enemies that can
-  never fear anyone (dead, tamed, excluded boss or excluded dungeon enemy) no longer log on the
-  FindEnemy path (the `UpdateTarget` path still logs them while they target a player), and the
-  0.25 s throttle can skip states shorter than that. `DiagnosticConfig.DetailedLogsDescription`
-  documents these limits.
-- `EnemyFear.BuildInput(ai, self, player, enabled, crown, selfInDungeon)`: the caller reads
-  `Enabled` and the crown state once (the `UpdateTarget` prefix passes both through
-  `IsActiveFor(player, enabled, out crown)`); the scoring `Evaluate` runs only when
-  `FearRules.PassesCheapGates` passes or `DetailedLogs` is on. Without `DetailedLogs`, a cheap gate
-  failure leaves `PlayerStronger` false and `ScoringFailureReason` null, which no behavior path
-  reads.
-- `EnemyFear.HasUncrownedPlayer`: cached for `ScoringConfig.GetCacheDuration()` seconds, dropped by
-  `CrownEquipment.Invalidate`. A remote player joining, leaving or changing crown can be seen up to
-  the cache delay later.
-- `IngredientBiomeIndex.ResolvePrimaryBiome` reads the cached `_resolved` set through
-  `ResolveCached` without copying; `ResolveBiomes` still returns a copy for other callers.
-- `ArmorBiomeScore.GetIndexSourceSignature`: allocation-free 64-bit FNV-1a hash instead of the
-  `StringBuilder` signature string; rebuild conditions are unchanged.
-- `GearScore.Cache`, `CrownEquipment.Cache`, `ArmorBiomeScore.Cache`: the shared
-  `CharacterCache.Trim` helper (new `CharacterCache.cs`, `IEntry` implemented explicitly on the
-  three cached structs so their `Time` field stays) drops destroyed Unity keys and expired entries
-  at 256 entries, then evicts the oldest live entries, instead of `Cache.Clear()`.
-- `BiomeRefreshInterval` is 60 s; `BiomeCatalog.GetBiomeManagerDisplayName` reads a cached
-  `Dictionary<Heightmap.Biome, string>` invalidated by `GetKnownBiomeNames`.
-- `EnemyFear.LogDiagnosticIfEnabled`: recomputes biomes, ranks and scores at most every 0.25 s per
-  enemy/player pair (`DiagnosticThrottleSeconds`, `Time.unscaledTime`, `DiagnosticState.LastCheckTime`)
-  while `DetailedLogs` is on; a state shorter than 0.25 s can be skipped in the log.
-- IL tests updated for the new structure: `FearRules.PassesCheapGates`, the 6-parameter
-  `EnemyFear.BuildInput`, `BeginSearch`/`IsInDungeonCached`/`ShouldEvaluateScores`/`CanEverFear`,
-  `FindEnemy` checking `CanSenseTarget`/`IsSleeping` before `IsFeared`, the 8 behavioral `Enabled`
-  reads (each overload decoded by its parameter count), the `ResolveBiomeManagerDisplayNames`
-  helper and the `GetBiomeManagerDisplayName` cache.
+Limits and caveats:
+- `Diagnostics/DetailedLogs`: only sensed candidates are evaluated in `FindEnemy`, enemies that can
+  never fear anyone no longer log on that path (`UpdateTarget` still logs them while they target a
+  player), and the 0.25 s per-pair throttle can skip shorter states.
+- `IsInDungeonCached` classifies an enemy moved between the surface and a dungeon with up to 1 s
+  delay.
+- Remote players: a crown change can take up to the cache delay; a join, leave or replacement of
+  the loaded player list drops the `HasUncrownedPlayer` cache on the next call (reference snapshot
+  in `PlayerListSnapshotCache<Player>`, no extra Harmony patch; covered by pure tests for add,
+  remove, replace, reorder, delay expiry and invalidation).
+- `RequestLocalArmorRefresh` only removes the local player entry; remote entries refresh through
+  their normal delay.
+
+Follow-ups applied after the audit:
+- `EnemyFear` is split into partial files by concern: `EnemyFear.cs` (input and gates),
+  `EnemyFear.Dungeon.cs`, `EnemyFear.Diagnostics.cs`, `EnemyFear.Retaliation.cs` (target control
+  and retaliation) and `EnemyFear.Biome.cs`. The IL type name is unchanged.
+- `EnemyFear.TargetGate` (readonly struct with `Enabled` and `Crown`) replaces adjacent booleans:
+  `ReadGate(player)` reads `Enabled` and the crown once,
+  `IsActiveFor(player, enabled, out TargetGate)` returns the gate, `IsFeared(..., in TargetGate)`
+  and
+  `BuildInput(ai, self, player, in TargetGate, selfInDungeon)` take it. The behavioral `Enabled`
+  reads are now six: four patch entry points, `ReadGate` and `IsActiveFor(Character)`.
+- `GearRulesTests` checks all 4096 combinations of the twelve fear gates against the old inline
+  formula: `PassesCheapGates`, `ShouldFear` and `IsFeared` agree.
+- `ScoringConfig.CacheDurationDescription` cites the uncrowned-player cache and its immediate drop
+  when the loaded players change.
+
+Live validation is still pending. On 25 Dec 2026 at 22:38 local the game was closed; the last
+`dev` profile session log ends at 19:39 with the previous build. Each Debug build is copied to
+`BepInEx/scripts/WeakEnemiesIgnoreYou` by the post-build step, so the next launch loads the new
+DLL. Checklist for that session:
+- Load line and `WeakEnemiesIgnoreYou 0.1.0 loaded.`, with no Harmony patch error.
+- `DetailedLogs` on: at most one recomputation per pair every 0.25 s and one line per state change.
+- Walk an enemy into and out of a dungeon: exclusion changes within 1 s.
+- Equip or unequip the crown and an armor piece: message and log refresh at once.
+- `armorinfo`, `biomes` and `armoringredients` commands report the expected biomes.
+- Optional: ValheimProfiler or Lag Meter run, compared with the `master` reference at 19:07
+  (0.0185 ms/frame, 0.017 KB/frame, 60.00 FPS, 0 hitches).

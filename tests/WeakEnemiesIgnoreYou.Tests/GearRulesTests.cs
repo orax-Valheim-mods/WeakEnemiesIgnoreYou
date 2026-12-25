@@ -1147,6 +1147,100 @@ internal static class GearRulesTests
         deadTarget.TargetDead = true;
         Check.True("fear: dead player is never feared", !FearRules.IsFeared(deadTarget));
 
+        bool gatesAgree = true;
+        bool strongRulesAgree = true;
+        bool weakRulesAgree = true;
+        for (int mask = 0; mask < 4096; mask++)
+        {
+            FearRules.Input grid = new FearRules.Input
+            {
+                Enabled = (mask & 1) != 0,
+                TargetWearsCrown = (mask & 2) != 0,
+                SelfDead = (mask & 4) != 0,
+                SelfTamed = (mask & 8) != 0,
+                TargetIsPlayer = (mask & 16) != 0,
+                TargetDead = (mask & 32) != 0,
+                ExcludeBosses = (mask & 64) != 0,
+                SelfIsBoss = (mask & 128) != 0,
+                ExcludeDungeons = (mask & 256) != 0,
+                SelfInDungeon = (mask & 512) != 0,
+                HostileToTarget = (mask & 1024) != 0,
+                IsRetaliating = (mask & 2048) != 0,
+            };
+            bool expected =
+                grid.Enabled
+                && !grid.TargetWearsCrown
+                && !grid.SelfDead
+                && !grid.SelfTamed
+                && grid.TargetIsPlayer
+                && !grid.TargetDead
+                && !(grid.ExcludeBosses && grid.SelfIsBoss)
+                && !(grid.ExcludeDungeons && grid.SelfInDungeon)
+                && grid.HostileToTarget;
+            if (FearRules.PassesCheapGates(in grid) != expected)
+                gatesAgree = false;
+            grid.PlayerStronger = true;
+            if (
+                FearRules.ShouldFear(in grid) != expected
+                || FearRules.IsFeared(in grid) != (expected && !grid.IsRetaliating)
+            )
+                strongRulesAgree = false;
+            grid.PlayerStronger = false;
+            grid.IsRetaliating = false;
+            if (FearRules.ShouldFear(in grid) || FearRules.IsFeared(in grid))
+                weakRulesAgree = false;
+        }
+        Check.True(
+            "fear: PassesCheapGates matches every gate combination and ShouldFear adds only PlayerStronger",
+            gatesAgree && strongRulesAgree && weakRulesAgree
+        );
+
+        object p1 = new object();
+        object p2 = new object();
+        object p3 = new object();
+        var snapshot = new PlayerListSnapshotCache<object>();
+        var loaded = new List<object>();
+        object matching = p1;
+        bool SnapshotGet(float now) =>
+            snapshot.Get(loaded, now, 1f, item => ReferenceEquals(item, matching));
+        Check.True("fear: player snapshot cache returns false for an empty list", !SnapshotGet(0f));
+        loaded.Add(p1);
+        Check.True(
+            "fear: player snapshot cache computes when the list gains a player",
+            SnapshotGet(0f)
+        );
+        matching = p2;
+        Check.True(
+            "fear: player snapshot cache reuses the result while the delay holds and the list is unchanged",
+            SnapshotGet(0.5f)
+        );
+        Check.True("fear: player snapshot cache recomputes after the delay", !SnapshotGet(1f));
+        matching = p1;
+        Check.True(
+            "fear: player snapshot cache serves the cached result without calling the check before the delay",
+            !SnapshotGet(1.5f)
+        );
+        snapshot.Invalidate();
+        Check.True("fear: player snapshot cache recomputes after Invalidate", SnapshotGet(1.6f));
+        matching = p3;
+        loaded[0] = p3;
+        Check.True(
+            "fear: player snapshot cache recomputes when a player is replaced by another reference",
+            SnapshotGet(1.7f)
+        );
+        matching = p1;
+        loaded.Insert(0, p2);
+        Check.True(
+            "fear: player snapshot cache recomputes when a player joins or the order changes",
+            !SnapshotGet(1.8f)
+        );
+        matching = p3;
+        loaded.RemoveAt(0);
+        Check.True(
+            "fear: player snapshot cache recomputes when a player leaves",
+            SnapshotGet(1.9f)
+        );
+
         var notPlayer = Base();
         notPlayer.TargetIsPlayer = false;
         Check.True("fear: non-player target is ignored", !FearRules.IsFeared(notPlayer));

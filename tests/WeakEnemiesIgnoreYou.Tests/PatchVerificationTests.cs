@@ -1022,18 +1022,24 @@ internal static class PatchVerificationTests
                 && HasCall(isActiveFor, CrownEquipmentType, "IsEquipped")
         );
         var hasUncrownedPlayer = mod.DecodeIl(EnemyFearType, "HasUncrownedPlayer");
+        var isUncrownedPlayer = mod.DecodeIl(EnemyFearType, "IsUncrownedPlayer");
         Check.True(
-            "EnemyFear.HasUncrownedPlayer scans players with the crown check",
+            "EnemyFear.HasUncrownedPlayer scans the loaded players through the snapshot cache and its crown check",
             HasCall(hasUncrownedPlayer, "Player", "GetAllPlayers")
-                && HasCall(hasUncrownedPlayer, CrownEquipmentType, "IsEquipped")
+                && HasCall(hasUncrownedPlayer, ScoringConfigType, "GetCacheDuration")
+                && HasField(hasUncrownedPlayer, EnemyFearType, "UncrownedPlayers")
+                && HasField(hasUncrownedPlayer, EnemyFearType, "MatchesUncrownedPlayer")
+                && HasCall(isUncrownedPlayer, CrownEquipmentType, "IsEquipped")
         );
-        var buildInput = mod.DecodeIl(EnemyFearType, "BuildInput", 6);
+        var buildInput = mod.DecodeIl(EnemyFearType, "BuildInput", 5);
         Check.True(
-            "BuildInput reads ExcludeBosses and ExcludeDungeons without a retaliation setting and never re-reads Enabled or the crown state",
+            "BuildInput reads ExcludeBosses and ExcludeDungeons without a retaliation setting and takes Enabled and the crown state from the TargetGate",
             HasField(buildInput, PluginType, "ExcludeBosses")
                 && HasField(buildInput, PluginType, "ExcludeDungeons")
                 && !HasField(buildInput, PluginType, "Enabled")
                 && !HasCall(buildInput, CrownEquipmentType, "IsEquipped")
+                && HasCall(buildInput, EnemyFearType + "/TargetGate", "get_Enabled")
+                && HasCall(buildInput, EnemyFearType + "/TargetGate", "get_Crown")
                 && !HasField(buildInput, PluginType, "RetaliateWhenAttacked")
         );
         Check.True(
@@ -1070,16 +1076,25 @@ internal static class PatchVerificationTests
                 && HasField(isInDungeon, "Location", "m_hasInterior")
                 && !HasField(isInDungeon, "Location", "m_generator")
         );
+        var readGate = mod.DecodeIl(EnemyFearType, "ReadGate");
         Check.True(
-            "EnemyFear.IsFeared reads Enabled and the crown state once and passes them to BuildInput",
-            isFeared.Count(i =>
+            "EnemyFear.ReadGate reads Enabled and the crown state once into a TargetGate",
+            readGate.Count(i =>
                 i.OpCode == "ldsfld" && i.TargetType == PluginType && i.TargetMember == "Enabled"
             ) == 1
-                && isFeared.Count(i =>
+                && readGate.Count(i =>
                     (i.OpCode == "call" || i.OpCode == "callvirt")
                     && i.TargetType == CrownEquipmentType
                     && i.TargetMember == "IsEquipped"
                 ) == 1
+                && readGate.Any(i =>
+                    i.OpCode == "newobj" && i.TargetType == EnemyFearType + "/TargetGate"
+                )
+        );
+        Check.True(
+            "EnemyFear.IsFeared reads the gate through ReadGate and passes it to BuildInput",
+            HasCall(isFeared, EnemyFearType, "ReadGate")
+                && HasCall(isFeared, EnemyFearType, "BuildInput")
                 && !HasCall(isFeared, EnemyFearType, "IsRetaliating")
                 && !HasCall(isFeared, EnemyFearType, "IsActiveFor")
         );
@@ -1102,7 +1117,7 @@ internal static class PatchVerificationTests
         );
         Check.True(
             "BuildInput marks a player wearing HelmetCrownofValheim as crown-protected",
-            HasCall(isFeared, CrownEquipmentType, "IsEquipped")
+            HasCall(readGate, CrownEquipmentType, "IsEquipped")
                 && HasField(buildInput, FearRulesType + "/Input", "TargetWearsCrown")
         );
         Check.True(
@@ -1847,7 +1862,7 @@ internal static class PatchVerificationTests
         }
         Check.True(
             "every behavioral Enabled read was found and checked for crown neutralization",
-            enabledReads == 8,
+            enabledReads == 6,
             $"enabledReads={enabledReads}"
         );
     }

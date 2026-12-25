@@ -156,12 +156,12 @@ internal static class Patches
             Character target = EnemyFear.GetTarget(__instance);
             if (
                 target is not Player player
-                || !EnemyFear.IsActiveFor(player, enabled, out bool crown)
+                || !EnemyFear.IsActiveFor(player, enabled, out EnemyFear.TargetGate gate)
             )
                 return;
 
             Character self = humanoid != null ? humanoid : __instance.GetComponent<Character>();
-            if (self == null || !EnemyFear.IsFeared(__instance, self, player, enabled, crown))
+            if (self == null || !EnemyFear.IsFeared(__instance, self, player, in gate))
                 return;
 
             EnemyFear.ClearTarget(__instance);

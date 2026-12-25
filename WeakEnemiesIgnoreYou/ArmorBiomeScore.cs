@@ -358,17 +358,21 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Clears the cached armor results and marks the local armor message and
-    /// the armor log for one refresh checked by the next Update. Called by the
-    /// armor change and local player spawn hooks, the config reload and
-    /// setting change events, the biome catalog refresh and plugin startup.
-    /// This is the only way the message is scheduled, so no activation or
-    /// settings check runs every frame, and new settings or orders are read
-    /// on the refresh instead of waiting for the scoring cache delay.
+    /// Drops the cached armor result of the local player and marks the local
+    /// armor message and the armor log for one refresh checked by the next
+    /// Update. Called by the armor change and local player spawn hooks, the
+    /// config reload and setting change events, the biome catalog refresh and
+    /// plugin startup. Remote player entries stay in the cache and refresh
+    /// through their normal delay. This is the only way the message is
+    /// scheduled, so no activation or settings check runs every frame, and new
+    /// settings or orders are read on the refresh instead of waiting for the
+    /// scoring cache delay.
     /// </summary>
     public static void RequestLocalArmorRefresh()
     {
-        Cache.Clear();
+        Player local = Player.m_localPlayer;
+        if (local != null)
+            Cache.Remove(local);
         _localArmorRefreshPending = true;
     }
 
