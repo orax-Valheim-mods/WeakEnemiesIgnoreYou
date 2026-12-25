@@ -2145,5 +2145,35 @@ targeting.
   to `BepInEx/scripts/WeakEnemiesIgnoreYou`, then remove the empty `BepInEx/_vpm_trial` folder. Do
   not run a Debug build during the trial: the post-build step would recreate
   `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
-  `ProfileVerificationTests` expect the script layout and fail while this setup is in place. The next Diagnose run should
-  probe `WeakEnemiesIgnoreYou` and report its time and allocations.
+    `ProfileVerificationTests` expect the script layout and fail while this setup was in place.
+- Valheim Performance Monitor Diagnose trial run with WeakEnemiesIgnoreYou loaded as a regular
+  BepInEx plugin in the Gale `dev` profile (2026-12-25 19:07 local, world `test1`, Debug DLL SHA256
+  `84c60951...`, 60 s, 3600 frames, folder
+  `2026-12-25/180728-359-ef9bf46e321648409ae3ebbd15ade81a`): `LogOutput.log` shows
+  `[Info   :   BepInEx] Loading [WeakEnemiesIgnoreYou 0.1.0] (orax.WeakEnemiesIgnoreYou)` at
+  startup and the mod's `WeakEnemiesIgnoreYou 0.1.0 loaded.` line, with no duplicate-GUID, load or
+  patch error. A first manual Diagnose attempt stopped after 0.7 s (`insufficient_duration`).
+  Result of the 60 s run: 60.00 FPS average (min/max 59.83/60.06), 0 hitches, run log 0 errors/
+  warnings/exceptions; CPU main 6.72 ms, render 2.15 ms, GPU 14.29 ms with 9.94 ms waiting for
+  the GPU or VSync (GPU-bound likely); 22.8 KB/frame allocated, 3 GCs with pauses up to 0.003 ms;
+  896 draw calls, 1202 scene instances; census: 16 Goblin (14 near), 3 GoblinArcher (3 near), 3
+  Deathsquito (0 near), 50 `vfx_player_hit` (50 near), and `diagnose.csv` counts 256
+  `Player.OnDamaged` calls through ValheimMCP, so the player was under attack. Diagnose probed 611
+  methods in 24 mods at about 0.18 ms/frame probe cost (previous run: 602 in 23 mods) and
+  attributed WeakEnemiesIgnoreYou 0.0185 ms/frame (0.019 in `summary.txt`, confidence high,
+  noise floor 0.0051, third after Server Devcommands 0.0469 and Jotunn 0.0402), 9.3 calls/frame,
+  0.017 KB/frame allocation, 9 probe targets, no transpiler and no suggestion. `diagnose.csv` has
+  6 rows: `MonsterAI.UpdateTarget` prefix 0.0115 ms/frame (21600 calls, 0.0056 KB/frame), `Update`
+  0.0038 ms/frame (3600 calls, 0.01 KB/frame), `BaseAI.FindEnemy` prefix 0.0018 ms/frame (463
+  calls), `OnGUI` 0.0014 ms/frame (7200 calls), `MonsterAI.DoAttack` postfix 0.0001 ms/frame (210
+  calls) and `Humanoid.EquipItem` postfix 0 ms/frame (365 calls); the `Humanoid.UnequipItem`,
+  `MonsterAI.OnDamaged` and `Player.SetLocalPlayer` targets had no calls in the run. `patches.csv`
+  has the 7 mod patch rows plus 18 Diagnose probe rows (9 mod methods with prefix and finalizer);
+  all 9 mod probe targets were patched, and the 2 failed Diagnose probes (first failure
+  `YamlDotNet.RepresentationModel.YamlMappingNode.SafeAllNodes`, HarmonyException IL compile
+  error) are unrelated to this mod. No mod change is justified: 0.019 ms per 16.66 ms frame is
+  about 0.11% and 0.017 KB/frame is negligible. The profile was restored after the run:
+  `BepInEx/plugins/WeakEnemiesIgnoreYou` was removed, `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` was
+  moved back to `BepInEx/scripts/WeakEnemiesIgnoreYou` (same DLL SHA256 `84c60951...`), the empty
+  `_vpm_trial` folder was removed, and the config file kept 9921 bytes (mtime 19:05 during the
+  game session).
