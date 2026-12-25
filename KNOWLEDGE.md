@@ -2145,7 +2145,7 @@ targeting.
   to `BepInEx/scripts/WeakEnemiesIgnoreYou`, then remove the empty `BepInEx/_vpm_trial` folder. Do
   not run a Debug build during the trial: the post-build step would recreate
   `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
-    `ProfileVerificationTests` expect the script layout and fail while this setup was in place.
+  `ProfileVerificationTests` expect the script layout and fail while this setup was in place.
 - Valheim Performance Monitor Diagnose trial run with WeakEnemiesIgnoreYou loaded as a regular
   BepInEx plugin in the Gale `dev` profile (2026-12-25 19:07 local, world `test1`, Debug DLL SHA256
   `84c60951...`, 60 s, 3600 frames, folder
@@ -2171,9 +2171,12 @@ targeting.
   has the 7 mod patch rows plus 18 Diagnose probe rows (9 mod methods with prefix and finalizer);
   all 9 mod probe targets were patched, and the 2 failed Diagnose probes (first failure
   `YamlDotNet.RepresentationModel.YamlMappingNode.SafeAllNodes`, HarmonyException IL compile
-  error) are unrelated to this mod. No mod change is justified: 0.019 ms per 16.66 ms frame is
+  error) are unrelated to this mod. No mod change is justified: 0.0185 ms per 16.66 ms frame is
   about 0.11% and 0.017 KB/frame is negligible. The profile was restored after the run:
   `BepInEx/plugins/WeakEnemiesIgnoreYou` was removed, `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` was
   moved back to `BepInEx/scripts/WeakEnemiesIgnoreYou` (same DLL SHA256 `84c60951...`), the empty
-  `_vpm_trial` folder was removed, and the config file kept 9921 bytes (mtime 19:05 during the
-  game session).
+  `_vpm_trial` folder was removed, and the config file kept 9921 bytes (mtime 19:05:15 at startup).
+  After restore, `ProfileVerificationTests` passes the layout, hash and copy-count checks and fails
+  only `log shows WeakEnemiesIgnoreYou loaded by Script Engine from the scripts folder`, because
+  `LogOutput.log` is still the plugin trial session log; the check passes after the next normal
+  launch.
