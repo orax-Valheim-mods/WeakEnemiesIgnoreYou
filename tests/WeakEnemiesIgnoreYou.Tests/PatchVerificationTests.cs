@@ -819,6 +819,7 @@ internal static class PatchVerificationTests
         const string ArmorBiomeConfigType = "WeakEnemiesIgnoreYou.ArmorBiomeConfig";
         const string CrownRulesType = "WeakEnemiesIgnoreYou.CrownRules";
         const string CrownEquipmentType = "WeakEnemiesIgnoreYou.CrownEquipment";
+        const string DiagnosticConfigType = "WeakEnemiesIgnoreYou.DiagnosticConfig";
         const string PluginType = "WeakEnemiesIgnoreYou.WeakEnemiesIgnoreYou";
 
         foreach (
@@ -898,6 +899,10 @@ internal static class PatchVerificationTests
         Check.True(
             "FindEnemy prefix delegates to the filtered FindEnemy",
             HasCall(findPrefix, FindEnemyPatch, "FindEnemy")
+        );
+        Check.True(
+            "FindEnemy prefix lets vanilla run when the enemy can never fear anyone",
+            HasCall(findPrefix, EnemyFearType, "CanEverFear")
         );
 
         var findEnemy = mod.DecodeIl(FindEnemyPatch, "FindEnemy");
@@ -1022,24 +1027,40 @@ internal static class PatchVerificationTests
             HasCall(hasUncrownedPlayer, "Player", "GetAllPlayers")
                 && HasCall(hasUncrownedPlayer, CrownEquipmentType, "IsEquipped")
         );
-        var buildInput = mod.DecodeIl(EnemyFearType, "BuildInput");
+        var buildInput = mod.DecodeIl(EnemyFearType, "BuildInput", 6);
         Check.True(
-            "BuildInput reads Enabled, ExcludeBosses and ExcludeDungeons without a retaliation setting",
-            HasField(buildInput, PluginType, "Enabled")
-                && HasField(buildInput, PluginType, "ExcludeBosses")
+            "BuildInput reads ExcludeBosses and ExcludeDungeons without a retaliation setting and never re-reads Enabled or the crown state",
+            HasField(buildInput, PluginType, "ExcludeBosses")
                 && HasField(buildInput, PluginType, "ExcludeDungeons")
+                && !HasField(buildInput, PluginType, "Enabled")
+                && !HasCall(buildInput, CrownEquipmentType, "IsEquipped")
                 && !HasField(buildInput, PluginType, "RetaliateWhenAttacked")
         );
         Check.True(
-            "BuildInput reads dead, tamed, boss, dungeon and hostility state",
+            "BuildInput reads dead, tamed, boss and hostility state and takes the precomputed dungeon state",
             HasCall(buildInput, "Character", "IsDead")
                 && HasCall(buildInput, "Character", "IsTamed")
                 && HasCall(buildInput, "Character", "IsBoss")
-                && HasCall(buildInput, EnemyFearType, "IsInDungeon")
+                && !HasCall(buildInput, EnemyFearType, "IsInDungeon")
                 && !HasCall(buildInput, "Character", "InInterior")
                 && HasCall(buildInput, "BaseAI", "IsEnemy")
                 && HasField(buildInput, FearRulesType + "/Input", "ExcludeDungeons")
                 && HasField(buildInput, FearRulesType + "/Input", "SelfInDungeon")
+        );
+        var beginSearch = mod.DecodeIl(EnemyFearType, "BeginSearch");
+        Check.True(
+            "BeginSearch runs the dungeon lookup only when ExcludeDungeons is enabled and uses the per-enemy cache",
+            HasField(beginSearch, PluginType, "ExcludeDungeons")
+                && HasCall(beginSearch, EnemyFearType, "IsInDungeonCached")
+        );
+        var isInDungeonCached = mod.DecodeIl(EnemyFearType, "IsInDungeonCached");
+        Check.True(
+            "IsInDungeonCached caches the dungeon state per enemy with Time.time and a bounded delay",
+            HasCall(isInDungeonCached, EnemyFearType, "IsInDungeon")
+                && HasField(isInDungeonCached, EnemyFearType, "DungeonCaches")
+                && HasField(isInDungeonCached, EnemyFearType + "/DungeonCache", "InDungeon")
+                && HasField(isInDungeonCached, EnemyFearType + "/DungeonCache", "Time")
+                && HasCall(isInDungeonCached, "UnityEngine.Time", "get_time")
         );
         var isInDungeon = mod.DecodeIl(EnemyFearType, "IsInDungeon");
         Check.True(
@@ -1050,21 +1071,22 @@ internal static class PatchVerificationTests
                 && !HasField(isInDungeon, "Location", "m_generator")
         );
         Check.True(
-            "BuildInput reads Enabled and the crown state once and reuses them for the retaliation check",
-            buildInput.Count(i =>
+            "EnemyFear.IsFeared reads Enabled and the crown state once and passes them to BuildInput",
+            isFeared.Count(i =>
                 i.OpCode == "ldsfld" && i.TargetType == PluginType && i.TargetMember == "Enabled"
             ) == 1
-                && buildInput.Count(i =>
+                && isFeared.Count(i =>
                     (i.OpCode == "call" || i.OpCode == "callvirt")
                     && i.TargetType == CrownEquipmentType
                     && i.TargetMember == "IsEquipped"
                 ) == 1
-                && !HasCall(buildInput, EnemyFearType, "IsRetaliating")
-                && !HasCall(buildInput, EnemyFearType, "IsActiveFor")
+                && !HasCall(isFeared, EnemyFearType, "IsRetaliating")
+                && !HasCall(isFeared, EnemyFearType, "IsActiveFor")
         );
         Check.True(
-            "BuildInput reads retaliation state and the selected scoring method evaluation",
+            "BuildInput reads retaliation state and the selected scoring method evaluation only after the cheap gates",
             HasCall(buildInput, EnemyFearType, "IsRetaliatingCore")
+                && HasCall(buildInput, EnemyFearType, "ShouldEvaluateScores")
                 && HasCall(buildInput, ScoringConfigType, "ResolveCurrentMethod")
                 && HasCall(buildInput, ScoringMethodType, "Evaluate")
                 && HasField(buildInput, FearRulesType + "/Input", "PlayerStronger")
@@ -1072,9 +1094,15 @@ internal static class PatchVerificationTests
                 && !HasCall(buildInput, GearScoreType, "Get")
                 && !HasCall(buildInput, ArmorBiomeScoreType, "GetPlayerRank")
         );
+        var shouldEvaluateScores = mod.DecodeIl(EnemyFearType, "ShouldEvaluateScores");
+        Check.True(
+            "ShouldEvaluateScores keeps the full evaluation when DetailedLogs is on and otherwise requires the cheap gates",
+            HasCall(shouldEvaluateScores, DiagnosticConfigType, "get_DetailedLogs")
+                && HasCall(shouldEvaluateScores, FearRulesType, "PassesCheapGates")
+        );
         Check.True(
             "BuildInput marks a player wearing HelmetCrownofValheim as crown-protected",
-            HasCall(buildInput, CrownEquipmentType, "IsEquipped")
+            HasCall(isFeared, CrownEquipmentType, "IsEquipped")
                 && HasField(buildInput, FearRulesType + "/Input", "TargetWearsCrown")
         );
         Check.True(
@@ -1211,8 +1239,14 @@ internal static class PatchVerificationTests
         );
 
         var fearShould = mod.DecodeIl(FearRulesType, "ShouldFear");
+        var fearCheapGates = mod.DecodeIl(FearRulesType, "PassesCheapGates");
         Check.True(
-            "FearRules.ShouldFear checks Enabled, dead/tamed, player target, boss and dungeon exclusion and hostility",
+            "FearRules.ShouldFear runs the cheap gates before the scoring result",
+            HasCall(fearShould, FearRulesType, "PassesCheapGates")
+                && HasField(fearShould, FearRulesType + "/Input", "PlayerStronger")
+        );
+        Check.True(
+            "FearRules.PassesCheapGates checks Enabled, dead/tamed, player target, boss and dungeon exclusion and hostility",
             new[]
             {
                 "Enabled",
@@ -1226,11 +1260,11 @@ internal static class PatchVerificationTests
                 "SelfInDungeon",
                 "HostileToTarget",
                 "TargetWearsCrown",
-            }.All(name => HasField(fearShould, FearRulesType + "/Input", name))
+            }.All(name => HasField(fearCheapGates, FearRulesType + "/Input", name))
         );
         Check.True(
-            "FearRules.ShouldFear disables fear when the player wears HelmetCrownofValheim",
-            HasField(fearShould, FearRulesType + "/Input", "TargetWearsCrown")
+            "FearRules.PassesCheapGates disables fear when the player wears HelmetCrownofValheim",
+            HasField(fearCheapGates, FearRulesType + "/Input", "TargetWearsCrown")
         );
         Check.True(
             "FearRules.ShouldFear delegates the method comparison to the scoring evaluation",
@@ -1784,13 +1818,19 @@ internal static class PatchVerificationTests
             EnemyFearType,
         };
         int enabledReads = 0;
+        HashSet<string> checkedMethods = new HashSet<string>();
         foreach (string typeName in enabledGateTypes)
         {
             foreach (MethodData method in mod.GetType(typeName).Methods)
             {
                 if (string.IsNullOrEmpty(method.Name) || method.Name.StartsWith("."))
                     continue;
-                var methodIl = mod.DecodeIl(typeName, method.Name);
+                // Each overload is decoded by its parameter count so an
+                // Enabled read in any overload is audited.
+                string methodKey = $"{typeName}.{method.Name}/{method.Parameters.Count}";
+                if (!checkedMethods.Add(methodKey))
+                    continue;
+                var methodIl = mod.DecodeIl(typeName, method.Name, method.Parameters.Count);
                 if (!HasField(methodIl, PluginType, "Enabled"))
                     continue;
                 enabledReads++;
@@ -1807,7 +1847,8 @@ internal static class PatchVerificationTests
         }
         Check.True(
             "every behavioral Enabled read was found and checked for crown neutralization",
-            enabledReads == 6
+            enabledReads == 8,
+            $"enabledReads={enabledReads}"
         );
     }
 

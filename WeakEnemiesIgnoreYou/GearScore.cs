@@ -24,10 +24,16 @@ internal static class GearScore
         FormulaRules.FormulaKind.Enemy
     );
 
-    private struct CachedScore
+    private struct CachedScore : CharacterCache.IEntry
     {
         public float Time;
         public float Score;
+
+        float CharacterCache.IEntry.Time
+        {
+            get => Time;
+            set => Time = value;
+        }
     }
 
     /// <summary>
@@ -142,8 +148,7 @@ internal static class GearScore
             return cached.Score;
 
         float score = Compute(character);
-        if (Cache.Count > 256)
-            Cache.Clear();
+        CharacterCache.Trim(Cache, now, ScoringConfig.GetCacheDuration());
         Cache[character] = new CachedScore { Time = now, Score = score };
         return score;
     }

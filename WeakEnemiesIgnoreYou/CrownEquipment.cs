@@ -14,10 +14,16 @@ internal static class CrownEquipment
     private static readonly Dictionary<Character, CachedCrown> Cache =
         new Dictionary<Character, CachedCrown>();
 
-    private struct CachedCrown
+    private struct CachedCrown : CharacterCache.IEntry
     {
         public float Time;
         public bool Equipped;
+
+        float CharacterCache.IEntry.Time
+        {
+            get => Time;
+            set => Time = value;
+        }
     }
 
     /// <summary>
@@ -37,23 +43,23 @@ internal static class CrownEquipment
             return cached.Equipped;
 
         bool equipped = Compute(player);
-        if (Cache.Count > 256)
-            Cache.Clear();
+        CharacterCache.Trim(Cache, now, ScoringConfig.GetCacheDuration());
         Cache[character] = new CachedCrown { Time = now, Equipped = equipped };
         return equipped;
     }
 
     /// <summary>
-    /// Drops the cached crown state of the character so the next IsEquipped
-    /// call reads the current equipment. Called by
-    /// ArmorBiomeScore.NotifyLocalArmorChanged so equipping or unequipping
-    /// the Crown of Valheim updates the mod active state without waiting for
-    /// the scoring cache delay.
+    /// Drops the cached crown state of the character and the cached
+    /// HasUncrownedPlayer result so the next calls read the current
+    /// equipment. Called by ArmorBiomeScore.NotifyLocalArmorChanged so
+    /// equipping or unequipping the Crown of Valheim updates the mod active
+    /// state without waiting for the scoring cache delay.
     /// </summary>
     public static void Invalidate(Character character)
     {
         if (character != null)
             Cache.Remove(character);
+        EnemyFear.InvalidateUncrownedPlayerCache();
     }
 
     private static bool Compute(Player player)

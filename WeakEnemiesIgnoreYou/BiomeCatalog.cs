@@ -26,6 +26,8 @@ internal static class BiomeCatalog
     private static FieldInfo _biomeDataField;
     private static bool _biomeDataFieldResolved;
     private static Dictionary<string, string> _englishBiomeNames;
+    private static Dictionary<Heightmap.Biome, string> _biomeManagerDisplayNames;
+    private static bool _biomeManagerDisplayNamesResolved;
 
     /// <summary>
     /// Returns the named single-bit biomes of Heightmap.Biome, sorted by name.
@@ -37,6 +39,11 @@ internal static class BiomeCatalog
     /// </summary>
     public static string[] GetKnownBiomeNames()
     {
+        // The catalog refresh also invalidates the BiomeManager display-name
+        // cache, so a biome registered or renamed by another mod is picked up
+        // on the next refresh.
+        _biomeManagerDisplayNames = null;
+        _biomeManagerDisplayNamesResolved = false;
         List<string> names = new List<string>();
         HashSet<string> seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (string name in Enum.GetNames(typeof(Heightmap.Biome)))
@@ -290,22 +297,52 @@ internal static class BiomeCatalog
 
     private static string GetBiomeManagerDisplayName(Heightmap.Biome biome)
     {
+        if (!_biomeManagerDisplayNamesResolved)
+            ResolveBiomeManagerDisplayNames();
+        if (
+            _biomeManagerDisplayNames != null
+            && _biomeManagerDisplayNames.TryGetValue(biome, out string displayName)
+        )
+            return displayName;
+        return null;
+    }
+
+    /// <summary>
+    /// Reads the BiomeManager BiomeData dictionary once through reflection and
+    /// caches each custom biome display name by biome flag, so GetBiomeName no
+    /// longer walks the whole dictionary on every call. An installed manager
+    /// with data that is not built yet is retried on the next call; an absent
+    /// manager is remembered until the next catalog refresh.
+    /// </summary>
+    private static void ResolveBiomeManagerDisplayNames()
+    {
         FieldInfo dataField = GetBiomeDataField();
         if (dataField == null)
-            return null;
+        {
+            _biomeManagerDisplayNames = null;
+            _biomeManagerDisplayNamesResolved = true;
+            return;
+        }
+        Dictionary<Heightmap.Biome, string> names = new Dictionary<Heightmap.Biome, string>();
         try
         {
             if (dataField.GetValue(null) is IDictionary data)
             {
                 foreach (DictionaryEntry entry in data)
                 {
-                    if (entry.Key is Heightmap.Biome candidate && candidate == biome)
-                        return GetCustomBiomeName(entry.Value);
+                    if (!(entry.Key is Heightmap.Biome candidate) || names.ContainsKey(candidate))
+                        continue;
+                    string displayName = GetCustomBiomeName(entry.Value);
+                    if (!string.IsNullOrWhiteSpace(displayName))
+                        names[candidate] = displayName;
                 }
             }
         }
         catch (Exception) { }
-        return null;
+        if (names.Count == 0)
+            return;
+        _biomeManagerDisplayNames = names;
+        _biomeManagerDisplayNamesResolved = true;
     }
 
     /// <summary>

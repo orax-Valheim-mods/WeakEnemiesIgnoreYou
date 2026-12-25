@@ -83,9 +83,31 @@ internal sealed class IngredientBiomeIndex
         string start = ArmorBiomeRules.NormalizePrefabName(ingredientName);
         if (start == null)
             return new HashSet<string>(NameComparer);
-        if (_resolved.TryGetValue(start, out HashSet<string> cached))
-            return new HashSet<string>(cached, NameComparer);
+        return new HashSet<string>(ResolveCached(start), NameComparer);
+    }
 
+    /// <summary>
+    /// Returns the lowest biome in order where an ingredient can be obtained,
+    /// or null when the ingredient is unknown or absent from the order. Reads
+    /// the cached set directly without copying it; callers must not modify it.
+    /// </summary>
+    public string ResolvePrimaryBiome(string ingredientName, string[] order)
+    {
+        string start = ArmorBiomeRules.NormalizePrefabName(ingredientName);
+        if (start == null)
+            return null;
+        return ArmorBiomeRules.GetLowestBiome(ResolveCached(start), order);
+    }
+
+    /// <summary>
+    /// Returns the cached biome set of a normalized ingredient name, walking
+    /// conversions and recipes once when the entry is missing. The returned
+    /// set belongs to the cache and must only be read.
+    /// </summary>
+    private HashSet<string> ResolveCached(string start)
+    {
+        if (_resolved.TryGetValue(start, out HashSet<string> cached))
+            return cached;
         HashSet<string> result = new HashSet<string>(NameComparer);
         HashSet<string> visited = new HashSet<string>(NameComparer);
         Stack<string> pending = new Stack<string>();
@@ -111,18 +133,8 @@ internal sealed class IngredientBiomeIndex
                     pending.Push(input);
             }
         }
-        HashSet<string> stored = new HashSet<string>(result, NameComparer);
-        _resolved[start] = stored;
-        return new HashSet<string>(stored, NameComparer);
-    }
-
-    /// <summary>
-    /// Returns the lowest biome in order where an ingredient can be obtained,
-    /// or null when the ingredient is unknown or absent from the order.
-    /// </summary>
-    public string ResolvePrimaryBiome(string ingredientName, string[] order)
-    {
-        return ArmorBiomeRules.GetLowestBiome(ResolveBiomes(ingredientName), order);
+        _resolved[start] = result;
+        return result;
     }
 
     private void AddLink(

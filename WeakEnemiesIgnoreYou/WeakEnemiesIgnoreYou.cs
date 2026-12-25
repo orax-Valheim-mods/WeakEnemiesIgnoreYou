@@ -20,9 +20,10 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     // watcher cannot start.
     private const float ConfigCheckInterval = 1f;
 
-    // Biome catalog refresh builds name lists and calls Enum.GetNames, so it
-    // runs less often than the config file change check.
-    private const float BiomeRefreshInterval = 15f;
+    // Biome catalog refresh builds name lists, reads Enum.GetNames and walks
+    // the BiomeManager registry, so it runs every minute: modded biomes are
+    // still picked up, at most one interval later.
+    private const float BiomeRefreshInterval = 60f;
 
     internal static ManualLogSource Log;
 

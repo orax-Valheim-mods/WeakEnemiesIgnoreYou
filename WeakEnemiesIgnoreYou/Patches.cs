@@ -47,6 +47,11 @@ internal static class Patches
             if (self == null)
                 return true;
 
+            // An enemy that can never fear anyone gets the exact vanilla loop
+            // back instead of the filtered one.
+            if (!EnemyFear.CanEverFear(ai, self))
+                return true;
+
             __result = FindEnemy(ai, self);
             return false;
         }
@@ -54,6 +59,7 @@ internal static class Patches
         private static Character FindEnemy(MonsterAI ai, Character self)
         {
             Vector3 position = ai.transform.position;
+            EnemyFear.SearchContext context = EnemyFear.BeginSearch(ai, self);
             Character result = null;
             float distance = 99999f;
 
@@ -67,24 +73,25 @@ internal static class Patches
                 )
                     continue;
 
-                if (EnemyFear.IsFeared(ai, self, candidate))
-                    continue;
-
+                // Run the cheap vanilla filters before the fear check so players
+                // the enemy cannot sense never build a fear input.
                 BaseAI candidateAI = candidate.GetBaseAI();
                 if (
-                    (candidateAI == null || !candidateAI.IsSleeping())
-                    && ai.CanSenseTarget(candidate)
+                    !(
+                        (candidateAI == null || !candidateAI.IsSleeping())
+                        && ai.CanSenseTarget(candidate)
+                    )
                 )
+                    continue;
+
+                if (EnemyFear.IsFeared(ai, self, candidate, in context))
+                    continue;
+
+                float currentDistance = Vector3.Distance(position, candidate.transform.position);
+                if (currentDistance < distance || result == null)
                 {
-                    float currentDistance = Vector3.Distance(
-                        position,
-                        candidate.transform.position
-                    );
-                    if (currentDistance < distance || result == null)
-                    {
-                        result = candidate;
-                        distance = currentDistance;
-                    }
+                    result = candidate;
+                    distance = currentDistance;
                 }
             }
 
@@ -93,8 +100,8 @@ internal static class Patches
                 Player closest = Player.GetClosestPlayer(position, 200f);
                 if (closest != null && (closest.InDebugFlyMode() || closest.InGhostMode()))
                     return null;
-                if (closest != null && EnemyFear.IsFeared(ai, self, closest))
-                    closest = FindClosestNonFearedPlayer(ai, self, position, 200f);
+                if (closest != null && EnemyFear.IsFeared(ai, self, closest, in context))
+                    closest = FindClosestNonFearedPlayer(ai, self, position, 200f, in context);
                 return closest;
             }
 
@@ -105,7 +112,8 @@ internal static class Patches
             MonsterAI ai,
             Character self,
             Vector3 position,
-            float maxRange
+            float maxRange,
+            in EnemyFear.SearchContext context
         )
         {
             Player result = null;
@@ -116,7 +124,7 @@ internal static class Patches
                     continue;
                 if (player.InDebugFlyMode() || player.InGhostMode())
                     continue;
-                if (EnemyFear.IsFeared(ai, self, player))
+                if (EnemyFear.IsFeared(ai, self, player, in context))
                     continue;
                 float currentDistance = Vector3.Distance(position, player.transform.position);
                 if (currentDistance < distance)
@@ -141,15 +149,19 @@ internal static class Patches
     {
         private static void Prefix(MonsterAI __instance, Humanoid humanoid)
         {
-            if (!WeakEnemiesIgnoreYou.Enabled.Value)
+            bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
+            if (!enabled)
                 return;
 
             Character target = EnemyFear.GetTarget(__instance);
-            if (target is not Player || !EnemyFear.IsActiveFor(target))
+            if (
+                target is not Player player
+                || !EnemyFear.IsActiveFor(player, enabled, out bool crown)
+            )
                 return;
 
             Character self = humanoid != null ? humanoid : __instance.GetComponent<Character>();
-            if (self == null || !EnemyFear.IsFeared(__instance, self, target))
+            if (self == null || !EnemyFear.IsFeared(__instance, self, player, enabled, crown))
                 return;
 
             EnemyFear.ClearTarget(__instance);

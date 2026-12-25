@@ -39,6 +39,19 @@ internal static class FearRules
     /// </summary>
     public static bool ShouldFear(in Input input)
     {
+        if (!PassesCheapGates(in input))
+            return false;
+        return input.PlayerStronger;
+    }
+
+    /// <summary>
+    /// Returns true when every gate that does not depend on the scoring
+    /// comparison lets the fear rule continue. The adapter uses it to skip
+    /// the scoring evaluation, the expensive part, when a gate already
+    /// decides that the enemy does not fear the player.
+    /// </summary>
+    public static bool PassesCheapGates(in Input input)
+    {
         if (!input.Enabled || input.TargetWearsCrown)
             return false;
         if (input.SelfDead || input.SelfTamed)
@@ -51,7 +64,7 @@ internal static class FearRules
             return false;
         if (!input.HostileToTarget)
             return false;
-        return input.PlayerStronger;
+        return true;
     }
 
     /// <summary>

@@ -20,6 +20,35 @@ internal static class EnemyFear
     /// </summary>
     public const string UnknownBiome = "Unknown";
 
+    // A creature stays on the same layer (surface or dungeon interior) well
+    // within this window; the cache keeps the 20 Hz UpdateTarget path from
+    // rescanning the loaded locations every tick.
+    private const float DungeonCacheDuration = 1f;
+
+    // Minimum delay between two diagnostic recomputations of the same
+    // enemy/player pair while DetailedLogs is enabled.
+    private const float DiagnosticThrottleSeconds = 0.25f;
+
+    private sealed class DungeonCache
+    {
+        public bool InDungeon;
+        public float Time;
+    }
+
+    /// <summary>
+    /// Per-enemy state computed once per FindEnemy call so the dungeon check
+    /// runs once per search instead of once per candidate player.
+    /// </summary>
+    internal readonly struct SearchContext
+    {
+        public SearchContext(bool inDungeon)
+        {
+            InDungeon = inDungeon;
+        }
+
+        public bool InDungeon { get; }
+    }
+
     private sealed class Retaliation
     {
         public Character Attacker;
@@ -43,10 +72,14 @@ internal static class EnemyFear
         public string Reason;
         public float PlayerScore;
         public float EnemyScore;
+        public float LastCheckTime;
     }
 
     private static readonly ConditionalWeakTable<MonsterAI, Retaliation> Retaliations =
         new ConditionalWeakTable<MonsterAI, Retaliation>();
+
+    private static readonly ConditionalWeakTable<MonsterAI, DungeonCache> DungeonCaches =
+        new ConditionalWeakTable<MonsterAI, DungeonCache>();
 
     private static readonly ConditionalWeakTable<
         MonsterAI,
@@ -56,6 +89,8 @@ internal static class EnemyFear
 
     private static bool _diagnosticsWereEnabled;
     private static int _diagnosticGeneration;
+    private static bool _hasUncrownedPlayerCache;
+    private static float _hasUncrownedPlayerCacheTime = float.NegativeInfinity;
 
     private static readonly AccessTools.FieldRef<MonsterAI, Character> TargetCreatureRef =
         AccessTools.FieldRefAccess<MonsterAI, Character>("m_targetCreature");
@@ -92,7 +127,16 @@ internal static class EnemyFear
     {
         if (ai == null || self == null || target is not Player player)
             return false;
-        FearRules.Input input = BuildInput(ai, self, player);
+        bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
+        bool crown = CrownEquipment.IsEquipped(player);
+        FearRules.Input input = BuildInput(
+            ai,
+            self,
+            player,
+            enabled,
+            crown,
+            BeginSearch(ai, self).InDungeon
+        );
         return FearRules.ShouldFear(in input);
     }
 
@@ -104,7 +148,66 @@ internal static class EnemyFear
     {
         if (ai == null || self == null || target is not Player player)
             return false;
-        FearRules.Input input = BuildInput(ai, self, player);
+        bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
+        bool crown = CrownEquipment.IsEquipped(player);
+        FearRules.Input input = BuildInput(
+            ai,
+            self,
+            player,
+            enabled,
+            crown,
+            BeginSearch(ai, self).InDungeon
+        );
+        LogDiagnosticIfEnabled(ai, self, player, in input);
+        return FearRules.IsFeared(in input);
+    }
+
+    /// <summary>
+    /// Same as IsFeared(MonsterAI, Character, Character) when the caller
+    /// already read the mod switch and the crown state for the target, so
+    /// they are not read a second time for the same decision.
+    /// </summary>
+    public static bool IsFeared(
+        MonsterAI ai,
+        Character self,
+        Character target,
+        bool enabled,
+        bool crown
+    )
+    {
+        if (ai == null || self == null || target is not Player player)
+            return false;
+        return IsFearedCore(ai, self, player, enabled, crown, BeginSearch(ai, self).InDungeon);
+    }
+
+    /// <summary>
+    /// Same as IsFeared(MonsterAI, Character, Character) when FindEnemy already
+    /// computed the per-enemy dungeon state for the current search.
+    /// </summary>
+    public static bool IsFeared(
+        MonsterAI ai,
+        Character self,
+        Character target,
+        in SearchContext context
+    )
+    {
+        if (ai == null || self == null || target is not Player player)
+            return false;
+        bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
+        bool crown = CrownEquipment.IsEquipped(player);
+        return IsFearedCore(ai, self, player, enabled, crown, context.InDungeon);
+    }
+
+    private static bool IsFearedCore(
+        MonsterAI ai,
+        Character self,
+        Player player,
+        bool enabled,
+        bool crown,
+        bool selfInDungeon
+    )
+    {
+        FearRules.Input input = BuildInput(ai, self, player, enabled, crown, selfInDungeon);
         LogDiagnosticIfEnabled(ai, self, player, in input);
         return FearRules.IsFeared(in input);
     }
@@ -132,6 +235,20 @@ internal static class EnemyFear
             _diagnosticGeneration++;
         }
 
+        ConditionalWeakTable<Player, DiagnosticState> perPlayer = DiagnosticStates.GetOrCreateValue(
+            ai
+        );
+        DiagnosticState state = perPlayer.GetOrCreateValue(player);
+        // Recompute biomes, ranks and scores at most every 0.25 s per pair so
+        // the diagnostic option does not multiply the targeting work.
+        float now = Time.unscaledTime;
+        if (
+            state.Generation == _diagnosticGeneration
+            && now - state.LastCheckTime < DiagnosticThrottleSeconds
+        )
+            return;
+        state.LastCheckTime = now;
+
         string playerBiome = ArmorBiomeScore.GetPlayerBiome(player);
         string enemyBiome = ArmorBiomeScore.GetEnemyBiome(ai);
         string enemyName = ai.name;
@@ -150,10 +267,6 @@ internal static class EnemyFear
             out float playerScore,
             out float enemyScore
         );
-        ConditionalWeakTable<Player, DiagnosticState> perPlayer = DiagnosticStates.GetOrCreateValue(
-            ai
-        );
-        DiagnosticState state = perPlayer.GetOrCreateValue(player);
         // Skip building the log line when every displayed value is unchanged.
         if (
             state.Generation == _diagnosticGeneration
@@ -214,18 +327,75 @@ internal static class EnemyFear
     }
 
     /// <summary>
+    /// Same as IsActiveFor(Character) when the caller already read Enabled.
+    /// Outputs the crown state so the caller can pass both values to the
+    /// matching IsFeared overload without reading them again.
+    /// </summary>
+    public static bool IsActiveFor(Character player, bool enabled, out bool crown)
+    {
+        crown = player != null && CrownEquipment.IsEquipped(player);
+        return enabled && player != null && !crown;
+    }
+
+    /// <summary>
     /// True when at least one loaded player does not wear the Crown of
     /// Valheim. FindEnemy uses it to fall back to vanilla behavior when every
-    /// player is excluded by the crown rule.
+    /// player is excluded by the crown rule. The result is cached for
+    /// ScoringConfig.GetCacheDuration seconds and dropped at once by
+    /// CrownEquipment.Invalidate.
     /// </summary>
     public static bool HasUncrownedPlayer()
     {
+        float now = Time.time;
+        if (now - _hasUncrownedPlayerCacheTime < ScoringConfig.GetCacheDuration())
+            return _hasUncrownedPlayerCache;
+        bool result = false;
         foreach (Player player in Player.GetAllPlayers())
         {
             if (player != null && !CrownEquipment.IsEquipped(player))
-                return true;
+            {
+                result = true;
+                break;
+            }
         }
-        return false;
+        _hasUncrownedPlayerCache = result;
+        _hasUncrownedPlayerCacheTime = now;
+        return result;
+    }
+
+    /// <summary>
+    /// Drops the cached HasUncrownedPlayer result so the next FindEnemy call
+    /// scans the loaded players again. Called by CrownEquipment.Invalidate
+    /// when the local player equips or unequips an item.
+    /// </summary>
+    public static void InvalidateUncrownedPlayerCache()
+    {
+        _hasUncrownedPlayerCacheTime = float.NegativeInfinity;
+    }
+
+    /// <summary>
+    /// True when the enemy can fear at least one player: it is alive, wild,
+    /// not an excluded boss and not excluded as a dungeon enemy. When it
+    /// returns false, FindEnemy lets the vanilla method run unchanged.
+    /// </summary>
+    public static bool CanEverFear(MonsterAI ai, Character self)
+    {
+        if (self == null || self.IsDead() || self.IsTamed())
+            return false;
+        if (WeakEnemiesIgnoreYou.ExcludeBosses.Value && self.IsBoss())
+            return false;
+        return !BeginSearch(ai, self).InDungeon;
+    }
+
+    /// <summary>
+    /// Computes the per-enemy state shared by every candidate of one FindEnemy
+    /// search. The dungeon lookup runs only when ExcludeDungeons is enabled
+    /// and reuses the short-lived per-enemy cache.
+    /// </summary>
+    public static SearchContext BeginSearch(MonsterAI ai, Character self)
+    {
+        bool excludeDungeons = WeakEnemiesIgnoreYou.ExcludeDungeons.Value;
+        return new SearchContext(excludeDungeons && IsInDungeonCached(ai, self));
     }
 
     /// <summary>
@@ -241,32 +411,72 @@ internal static class EnemyFear
         return location != null && location.m_hasInterior;
     }
 
-    private static FearRules.Input BuildInput(MonsterAI ai, Character self, Player player)
+    /// <summary>
+    /// Caches IsInDungeon per enemy for DungeonCacheDuration seconds so the
+    /// 20 Hz UpdateTarget path does not rescan the loaded locations every tick.
+    /// The entry lives in a ConditionalWeakTable keyed on the enemy, so it dies
+    /// with the enemy object.
+    /// </summary>
+    private static bool IsInDungeonCached(MonsterAI ai, Character self)
     {
-        // Read the mod switch and the crown state once so the retaliation
-        // check reuses them instead of calling IsActiveFor again.
-        bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
-        bool crown = CrownEquipment.IsEquipped(player);
+        if (ai == null)
+            return IsInDungeon(self);
+        float now = Time.time;
+        if (
+            DungeonCaches.TryGetValue(ai, out DungeonCache cached)
+            && now - cached.Time < DungeonCacheDuration
+        )
+            return cached.InDungeon;
+        bool inDungeon = IsInDungeon(self);
+        DungeonCache entry = DungeonCaches.GetOrCreateValue(ai);
+        entry.InDungeon = inDungeon;
+        entry.Time = now;
+        return inDungeon;
+    }
+
+    private static FearRules.Input BuildInput(
+        MonsterAI ai,
+        Character self,
+        Player player,
+        bool enabled,
+        bool crown,
+        bool selfInDungeon
+    )
+    {
+        bool excludeDungeons = WeakEnemiesIgnoreYou.ExcludeDungeons.Value;
         FearRules.Input input = new FearRules.Input
         {
             Enabled = enabled,
             ExcludeBosses = WeakEnemiesIgnoreYou.ExcludeBosses.Value,
-            ExcludeDungeons = WeakEnemiesIgnoreYou.ExcludeDungeons.Value,
+            ExcludeDungeons = excludeDungeons,
             SelfDead = self.IsDead(),
             SelfTamed = self.IsTamed(),
             TargetIsPlayer = true,
             TargetDead = player.IsDead(),
             SelfIsBoss = self.IsBoss(),
-            SelfInDungeon = IsInDungeon(self),
+            SelfInDungeon = excludeDungeons && selfInDungeon,
             HostileToTarget = BaseAI.IsEnemy(self, player),
             IsRetaliating = enabled && !crown && IsRetaliatingCore(ai, player),
             TargetWearsCrown = crown,
         };
+        if (!ShouldEvaluateScores(in input))
+            return input;
         IScoringMethod scoringMethod = ScoringConfig.ResolveCurrentMethod();
         ScoringEvaluation evaluation = scoringMethod.Evaluate(ai, self, player);
         input.PlayerStronger = evaluation.PlayerStronger;
         input.ScoringFailureReason = evaluation.FailureReason;
         return input;
+    }
+
+    /// <summary>
+    /// True when the scoring comparison can change the result: every cheap
+    /// gate passed, or DetailedLogs needs the scores for the diagnostic line.
+    /// </summary>
+    private static bool ShouldEvaluateScores(in FearRules.Input input)
+    {
+        if (DiagnosticConfig.DetailedLogs != null && DiagnosticConfig.DetailedLogs.Value)
+            return true;
+        return FearRules.PassesCheapGates(in input);
     }
 
     public static Character GetTarget(MonsterAI ai)

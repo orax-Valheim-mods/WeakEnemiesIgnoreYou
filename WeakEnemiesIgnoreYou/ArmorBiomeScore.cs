@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Runtime.CompilerServices;
-using System.Text;
 using UnityEngine;
 
 namespace WeakEnemiesIgnoreYou;
@@ -35,7 +34,7 @@ internal static class ArmorBiomeScore
     private static int _indexRecipeCount;
     private static int _indexPrefabCount;
     private static int _indexVegetationCount;
-    private static string _indexSourceSignature = "";
+    private static ulong _indexSourceSignature;
     private static Smelter[] _indexSmelters = Array.Empty<Smelter>();
     private static Fermenter[] _indexFermenters = Array.Empty<Fermenter>();
     private static CookingStation[] _indexStations = Array.Empty<CookingStation>();
@@ -51,7 +50,7 @@ internal static class ArmorBiomeScore
     private static bool _localArmorRefreshPending;
     private static string _pauseBiomeMessage;
 
-    private struct CachedBiome
+    private struct CachedBiome : CharacterCache.IEntry
     {
         public float Time;
         public string Biome;
@@ -59,6 +58,12 @@ internal static class ArmorBiomeScore
         public long EquipmentSignature;
         public string[] Order;
         public IngredientBiomeIndex Index;
+
+        float CharacterCache.IEntry.Time
+        {
+            get => Time;
+            set => Time = value;
+        }
     }
 
     private sealed class EnemyBiomeCache
@@ -454,8 +459,7 @@ internal static class ArmorBiomeScore
         }
 
         PlayerArmorResult result = ComputePlayerBiome(player);
-        if (Cache.Count > 256)
-            Cache.Clear();
+        CharacterCache.Trim(Cache, now, ScoringConfig.GetCacheDuration());
         Cache[player] = new CachedBiome
         {
             Time = now,
@@ -561,11 +565,11 @@ internal static class ArmorBiomeScore
             {
                 Pieces = Array.Empty<ArmorBiomeDiagnosticRules.ArmorPieceEntry>(),
             };
-        if (Cache.Count > 256)
-            Cache.Clear();
+        float now = Time.time;
+        CharacterCache.Trim(Cache, now, ScoringConfig.GetCacheDuration());
         Cache[player] = new CachedBiome
         {
-            Time = Time.time,
+            Time = now,
             Biome = result.Biome,
             Result = result,
             EquipmentSignature =
@@ -832,8 +836,8 @@ internal static class ArmorBiomeScore
             _indexRebuildRequested = false;
             return _index;
         }
-        string cachedSignature = GetCachedSourceSignature();
-        if (!string.Equals(_indexSourceSignature, cachedSignature, StringComparison.Ordinal))
+        ulong cachedSignature = GetCachedSourceSignature();
+        if (_indexSourceSignature != cachedSignature)
         {
             _indexSourceSignature = cachedSignature;
             _index = BuildIngredientIndex(
@@ -851,12 +855,12 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Builds the source signature string from the component arrays kept
-    /// from the last full discovery. No Unity scan and no new component
-    /// arrays: only the signature string is built from the cached components.
-    /// Destroyed components compare null and are skipped.
+    /// Builds the source signature hash from the component arrays kept from
+    /// the last full discovery. No Unity scan, no new component arrays and no
+    /// temporary strings: only the hash is computed from the cached
+    /// components. Destroyed components compare null and are skipped.
     /// </summary>
-    private static string GetCachedSourceSignature()
+    private static ulong GetCachedSourceSignature()
     {
         return GetIndexSourceSignature(
             _indexSmelters,
@@ -918,11 +922,14 @@ internal static class ArmorBiomeScore
     }
 
     /// <summary>
-    /// Builds one signature string from the source component arrays. The
-    /// method only reads the given components, so it serves both the full
-    /// discovery and the cached signature check.
+    /// Builds one allocation-free FNV-1a hash from the source component
+    /// arrays, in the same style as GetEquipmentSignature. It covers the same
+    /// content as the former signature string: conversions, spawners, plants
+    /// and beehives, with the same normalization of prefab names. The method
+    /// only reads the given components, so it serves both the full discovery
+    /// and the cached signature check.
     /// </summary>
-    private static string GetIndexSourceSignature(
+    private static ulong GetIndexSourceSignature(
         Smelter[] smelters,
         Fermenter[] fermenters,
         CookingStation[] stations,
@@ -931,108 +938,203 @@ internal static class ArmorBiomeScore
         Beehive[] beehives
     )
     {
-        StringBuilder signature = new StringBuilder();
-        foreach (Smelter smelter in smelters)
+        unchecked
         {
-            if (smelter == null)
-                continue;
-            signature.Append('S');
-            if (smelter.m_conversion == null)
-                continue;
-            foreach (Smelter.ItemConversion conversion in smelter.m_conversion)
+            ulong hash = 14695981039346656037UL;
+            foreach (Smelter smelter in smelters)
             {
-                if (conversion == null)
+                if (smelter == null)
                     continue;
-                signature
-                    .Append(PrefabName(conversion.m_from))
-                    .Append('>')
-                    .Append(PrefabName(conversion.m_to))
-                    .Append(';');
+                hash = HashChar(hash, 'S');
+                if (smelter.m_conversion == null)
+                    continue;
+                foreach (Smelter.ItemConversion conversion in smelter.m_conversion)
+                {
+                    if (conversion == null)
+                        continue;
+                    hash = HashPrefabName(hash, conversion.m_from);
+                    hash = HashChar(hash, '>');
+                    hash = HashPrefabName(hash, conversion.m_to);
+                    hash = HashChar(hash, ';');
+                }
             }
-        }
-        foreach (Fermenter fermenter in fermenters)
-        {
-            if (fermenter == null)
-                continue;
-            signature.Append('F');
-            if (fermenter.m_conversion == null)
-                continue;
-            foreach (Fermenter.ItemConversion conversion in fermenter.m_conversion)
+            foreach (Fermenter fermenter in fermenters)
             {
-                if (conversion == null)
+                if (fermenter == null)
                     continue;
-                signature
-                    .Append(PrefabName(conversion.m_from))
-                    .Append('>')
-                    .Append(PrefabName(conversion.m_to))
-                    .Append(';');
+                hash = HashChar(hash, 'F');
+                if (fermenter.m_conversion == null)
+                    continue;
+                foreach (Fermenter.ItemConversion conversion in fermenter.m_conversion)
+                {
+                    if (conversion == null)
+                        continue;
+                    hash = HashPrefabName(hash, conversion.m_from);
+                    hash = HashChar(hash, '>');
+                    hash = HashPrefabName(hash, conversion.m_to);
+                    hash = HashChar(hash, ';');
+                }
             }
-        }
-        foreach (CookingStation station in stations)
-        {
-            if (station == null)
-                continue;
-            signature.Append('C');
-            if (station.m_conversion == null)
-                continue;
-            foreach (CookingStation.ItemConversion conversion in station.m_conversion)
+            foreach (CookingStation station in stations)
             {
-                if (conversion == null)
+                if (station == null)
                     continue;
-                signature
-                    .Append(PrefabName(conversion.m_from))
-                    .Append('>')
-                    .Append(PrefabName(conversion.m_to))
-                    .Append(';');
+                hash = HashChar(hash, 'C');
+                if (station.m_conversion == null)
+                    continue;
+                foreach (CookingStation.ItemConversion conversion in station.m_conversion)
+                {
+                    if (conversion == null)
+                        continue;
+                    hash = HashPrefabName(hash, conversion.m_from);
+                    hash = HashChar(hash, '>');
+                    hash = HashPrefabName(hash, conversion.m_to);
+                    hash = HashChar(hash, ';');
+                }
             }
-        }
-        foreach (SpawnSystemList list in spawnLists)
-        {
-            if (list == null)
-                continue;
-            signature.Append('L');
-            if (list.m_spawners == null)
-                continue;
-            foreach (SpawnSystem.SpawnData spawner in list.m_spawners)
+            foreach (SpawnSystemList list in spawnLists)
             {
-                if (spawner == null)
+                if (list == null)
                     continue;
-                signature
-                    .Append(spawner.m_enabled ? '1' : '0')
-                    .Append(spawner.m_devDisabled ? '1' : '0')
-                    .Append((int)spawner.m_biome)
-                    .Append(':')
-                    .Append(GameObjectName(spawner.m_prefab))
-                    .Append(':')
-                    .Append(spawner.m_requiredGlobalKey ?? "")
-                    .Append(':')
-                    .Append(spawner.m_requiredPersistentEvent ?? "")
-                    .Append(';');
+                hash = HashChar(hash, 'L');
+                if (list.m_spawners == null)
+                    continue;
+                foreach (SpawnSystem.SpawnData spawner in list.m_spawners)
+                {
+                    if (spawner == null)
+                        continue;
+                    hash = HashChar(hash, spawner.m_enabled ? '1' : '0');
+                    hash = HashChar(hash, spawner.m_devDisabled ? '1' : '0');
+                    hash = HashInt(hash, (int)spawner.m_biome);
+                    hash = HashChar(hash, ':');
+                    hash = HashGameObjectName(hash, spawner.m_prefab);
+                    hash = HashChar(hash, ':');
+                    hash = HashString(hash, spawner.m_requiredGlobalKey ?? "");
+                    hash = HashChar(hash, ':');
+                    hash = HashString(hash, spawner.m_requiredPersistentEvent ?? "");
+                    hash = HashChar(hash, ';');
+                }
             }
+            foreach (Plant plant in plants)
+            {
+                if (plant == null)
+                    continue;
+                hash = HashChar(hash, 'P');
+                hash = HashInt(hash, (int)plant.m_biome);
+                hash = HashChar(hash, ':');
+                if (plant.m_grownPrefabs == null)
+                    continue;
+                foreach (GameObject grown in plant.m_grownPrefabs)
+                {
+                    hash = HashGameObjectName(hash, grown);
+                    hash = HashChar(hash, ',');
+                }
+                hash = HashChar(hash, ';');
+            }
+            foreach (Beehive hive in beehives)
+            {
+                if (hive == null)
+                    continue;
+                hash = HashChar(hash, 'H');
+                hash = HashInt(hash, (int)hive.m_biome);
+                hash = HashChar(hash, ':');
+                hash = HashPrefabName(hash, hive.m_honeyItem);
+                hash = HashChar(hash, ';');
+            }
+            return hash;
         }
-        foreach (Plant plant in plants)
+    }
+
+    /// <summary>
+    /// Hashes an item prefab name with the same normalization as
+    /// ArmorBiomeRules.NormalizePrefabName, without allocating the trimmed
+    /// string.
+    /// </summary>
+    private static ulong HashPrefabName(ulong hash, ItemDrop drop)
+    {
+        return HashNormalizedPrefabName(hash, drop != null ? drop.name : null);
+    }
+
+    private static ulong HashGameObjectName(ulong hash, GameObject prefab)
+    {
+        return HashNormalizedPrefabName(hash, prefab != null ? prefab.name : null);
+    }
+
+    private static ulong HashNormalizedPrefabName(ulong hash, string prefabName)
+    {
+        if (string.IsNullOrWhiteSpace(prefabName))
+            return HashString(hash, null);
+        int start = 0;
+        int end = prefabName.Length;
+        while (start < end && char.IsWhiteSpace(prefabName[start]))
+            start++;
+        while (end > start && char.IsWhiteSpace(prefabName[end - 1]))
+            end--;
+        if (end - start >= 7 && EndsWithCloneSuffix(prefabName, end))
         {
-            if (plant == null)
-                continue;
-            signature.Append('P').Append((int)plant.m_biome).Append(':');
-            if (plant.m_grownPrefabs == null)
-                continue;
-            foreach (GameObject grown in plant.m_grownPrefabs)
-                signature.Append(GameObjectName(grown)).Append(',');
-            signature.Append(';');
+            end -= 7;
+            while (end > start && char.IsWhiteSpace(prefabName[end - 1]))
+                end--;
         }
-        foreach (Beehive hive in beehives)
+        if (end == start)
+            return HashString(hash, null);
+        return HashSpan(hash, prefabName, start, end - start);
+    }
+
+    private static bool EndsWithCloneSuffix(string value, int end)
+    {
+        const string suffix = "(Clone)";
+        int offset = end - suffix.Length;
+        for (int i = 0; i < suffix.Length; i++)
         {
-            if (hive == null)
-                continue;
-            signature
-                .Append('H')
-                .Append((int)hive.m_biome)
-                .Append(':')
-                .Append(PrefabName(hive.m_honeyItem))
-                .Append(';');
+            if (value[offset + i] != suffix[i])
+                return false;
         }
-        return signature.ToString();
+        return true;
+    }
+
+    private static ulong HashString(ulong hash, string value)
+    {
+        if (value == null)
+            return HashInt(hash, -1);
+        return HashSpan(hash, value, 0, value.Length);
+    }
+
+    private static ulong HashSpan(ulong hash, string value, int start, int length)
+    {
+        hash = HashInt(hash, length);
+        int end = start + length;
+        for (int i = start; i < end; i++)
+            hash = HashChar(hash, value[i]);
+        return hash;
+    }
+
+    private static ulong HashChar(ulong hash, char value)
+    {
+        unchecked
+        {
+            hash ^= (byte)value;
+            hash *= 1099511628211UL;
+            hash ^= (byte)(value >> 8);
+            hash *= 1099511628211UL;
+            return hash;
+        }
+    }
+
+    private static ulong HashInt(ulong hash, int value)
+    {
+        unchecked
+        {
+            hash ^= (byte)value;
+            hash *= 1099511628211UL;
+            hash ^= (byte)(value >> 8);
+            hash *= 1099511628211UL;
+            hash ^= (byte)(value >> 16);
+            hash *= 1099511628211UL;
+            hash ^= (byte)(value >> 24);
+            hash *= 1099511628211UL;
+            return hash;
+        }
     }
 
     private static IngredientBiomeIndex BuildIngredientIndex(
@@ -1334,12 +1436,5 @@ internal static class ArmorBiomeScore
     private static string PrefabName(ItemDrop drop)
     {
         return drop != null ? ArmorBiomeRules.NormalizePrefabName(drop.name) : null;
-    }
-
-    private static string GameObjectName(GameObject prefab)
-    {
-        if (prefab == null)
-            return "";
-        return ArmorBiomeRules.NormalizePrefabName(prefab.name) ?? "";
     }
 }

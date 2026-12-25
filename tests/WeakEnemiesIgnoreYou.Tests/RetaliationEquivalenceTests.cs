@@ -541,9 +541,14 @@ internal static class RetaliationEquivalenceTests
         var findEnemy = mod.DecodeIl(FindEnemyPatch, "FindEnemy");
         int isFearedIndex = IndexOfCall(findEnemy, EnemyFearType, "IsFeared");
         int canSenseIndex = IndexOfCall(findEnemy, "BaseAI", "CanSenseTarget");
+        int isSleepingIndex = IndexOfCall(findEnemy, "BaseAI", "IsSleeping");
         Check.True(
-            "filtered FindEnemy skips a feared player before sensing or accepting them as target",
-            isFearedIndex >= 0 && canSenseIndex > isFearedIndex
+            "filtered FindEnemy runs the cheap sleeping and sensing checks before the fear check of a candidate",
+            isFearedIndex >= 0
+                && canSenseIndex >= 0
+                && isSleepingIndex >= 0
+                && canSenseIndex < isFearedIndex
+                && isSleepingIndex < isFearedIndex
         );
 
         var fallback = mod.DecodeIl(FindEnemyPatch, "FindClosestNonFearedPlayer");

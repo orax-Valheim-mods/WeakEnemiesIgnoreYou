@@ -15,7 +15,10 @@ internal static class DiagnosticConfig
         + "The line shows the player's armor biome and rank, the enemy origin biome and rank, "
         + "ArmorBiomeMargin, the scoring method and the decision: fear, retaliation or vanilla "
         + "aggressive, with the reason. It does not change targeting; use it to tune BiomeOrder "
-        + "and ArmorBiomeMargin.";
+        + "and ArmorBiomeMargin. Only candidates the enemy can sense are evaluated in FindEnemy, "
+        + "enemies that can never fear anyone (dead, tamed, excluded boss or excluded dungeon "
+        + "enemy) are not logged there, and each enemy/player pair is rechecked at most every "
+        + "0.25 s, so a shorter state can be skipped.";
 
     public static ConfigEntry<bool> DetailedLogs { get; private set; }
 

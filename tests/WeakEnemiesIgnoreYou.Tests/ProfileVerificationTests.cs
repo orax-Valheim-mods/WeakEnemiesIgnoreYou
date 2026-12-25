@@ -953,13 +953,18 @@ internal static class ProfileVerificationTests
                 "GetBiomeManagerCustomBiomeNames"
             );
             var catalogDisplayNameIl = mod.DecodeIl(CatalogType, "GetBiomeManagerDisplayName");
+            var catalogResolveDisplayIl = mod.DecodeIl(
+                CatalogType,
+                "ResolveBiomeManagerDisplayNames"
+            );
             var catalogDataFieldIl = mod.DecodeIl(CatalogType, "GetBiomeDataField");
             Check.True(
                 "BiomeCatalog reads the BiomeManager shared custom biome list through the cached BiomeData field",
                 HasCall(catalogManagerNamesIl, "System.AppDomain", "GetData")
                     && catalogManagerNamesIl.Any(i => i.StringValue == "BiomeManager_List_v3")
                     && HasCall(catalogManagerNamesIl, CatalogType, "GetBiomeDataField")
-                    && HasCall(catalogDisplayNameIl, CatalogType, "GetBiomeDataField")
+                    && HasCall(catalogDisplayNameIl, CatalogType, "ResolveBiomeManagerDisplayNames")
+                    && HasCall(catalogResolveDisplayIl, CatalogType, "GetBiomeDataField")
                     && catalogDataFieldIl.Any(i => i.StringValue == "BiomeData")
                     && HasCall(catalogDataFieldIl, "System.Type", "GetField")
                     && HasCall(catalogDataFieldIl, CatalogType, "GetBiomeManagerType")
