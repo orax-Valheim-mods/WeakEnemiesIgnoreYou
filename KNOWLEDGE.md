@@ -2144,6 +2144,6 @@ targeting.
   `BepInEx/plugins/WeakEnemiesIgnoreYou` and move `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` back
   to `BepInEx/scripts/WeakEnemiesIgnoreYou`, then remove the empty `BepInEx/_vpm_trial` folder. Do
   not run a Debug build during the trial: the post-build step would recreate
-  `BepInEx/scripts/WeakEnemiesIgnoreYou` and load the plugin twice. `ProfileVerificationTests`
-  expect the script layout and fail while this setup is in place. The next Diagnose run should
+  `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
+  `ProfileVerificationTests` expect the script layout and fail while this setup is in place. The next Diagnose run should
   probe `WeakEnemiesIgnoreYou` and report its time and allocations.
