@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Threading;
 using BepInEx;
 using BepInEx.Configuration;
 using BepInEx.Logging;
@@ -14,10 +15,13 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     public const string PluginGUID = "orax.WeakEnemiesIgnoreYou";
     public const string PluginName = "WeakEnemiesIgnoreYou";
     public const string PluginVersion = "0.1.0";
+
+    // Fallback poll interval for the config file, used only when the file
+    // watcher cannot start.
     private const float ConfigCheckInterval = 1f;
 
     // Biome catalog refresh builds name lists and calls Enum.GetNames, so it
-    // runs less often than the cheap config file write-time check.
+    // runs less often than the config file change check.
     private const float BiomeRefreshInterval = 15f;
 
     internal static ManualLogSource Log;
@@ -31,6 +35,10 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     private float _nextConfigCheckTime;
     private Harmony _harmony;
     private DateTime _configWriteTimeUtc;
+    private FileSystemWatcher _configWatcher;
+    private string _configFileName;
+    private int _configFileChangePending;
+    private int _configWatcherFailed;
     private GUIStyle _pauseMessageStyle;
 
     static WeakEnemiesIgnoreYou()
@@ -94,6 +102,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         Config.SettingChanged += OnConfigSettingChanged;
         Config.ConfigReloaded += OnConfigReloaded;
         _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+        StartConfigWatcher();
         ArmorBiomeScore.RequestLocalArmorRefresh();
         Log.LogInfo($"{PluginName} {PluginVersion} loaded.");
         Log.LogInfo(
@@ -117,9 +126,8 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
 
     private void Update()
     {
-        if (Time.unscaledTime >= _nextConfigCheckTime)
+        if (ConsumeConfigFileChange())
         {
-            _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
             DateTime writeTime = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
             if (writeTime != DateTime.MinValue && writeTime != _configWriteTimeUtc)
             {
@@ -233,8 +241,154 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         }
     }
 
+    /// <summary>
+    /// Starts a FileSystemWatcher on the config directory so config file
+    /// changes come from the operating system instead of a periodic timestamp
+    /// poll on the main thread. The events arrive on a background thread and
+    /// only set a pending flag that Update consumes. When the watcher cannot
+    /// start, Update keeps the periodic timestamp poll as a fallback.
+    /// </summary>
+    private void StartConfigWatcher()
+    {
+        string path = Config != null ? Config.ConfigFilePath : null;
+        if (string.IsNullOrEmpty(path))
+            return;
+        string directory = Path.GetDirectoryName(path);
+        string fileName = Path.GetFileName(path);
+        if (string.IsNullOrEmpty(directory) || string.IsNullOrEmpty(fileName))
+            return;
+        FileSystemWatcher watcher = null;
+        try
+        {
+            _configFileName = fileName;
+            watcher = new FileSystemWatcher
+            {
+                Path = directory,
+                Filter = "*",
+                IncludeSubdirectories = false,
+            };
+            watcher.Changed += OnConfigFileEvent;
+            watcher.Created += OnConfigFileEvent;
+            watcher.Deleted += OnConfigFileEvent;
+            watcher.Renamed += OnConfigFileRenamed;
+            watcher.Error += OnConfigWatcherError;
+            _configWatcher = watcher;
+            watcher.EnableRaisingEvents = true;
+            // Check the file timestamp once on the next Update so a change
+            // made between the baseline read and the watcher start is seen.
+            Interlocked.Exchange(ref _configFileChangePending, 1);
+        }
+        catch (Exception ex)
+        {
+            _configWatcher = null;
+            _configFileName = null;
+            if (watcher != null)
+            {
+                try
+                {
+                    watcher.Dispose();
+                }
+                catch (Exception) { }
+            }
+            Interlocked.Exchange(ref _configFileChangePending, 0);
+            Log.LogWarning(
+                "Could not watch the configuration file, using the periodic check instead: "
+                    + ex.Message
+            );
+        }
+    }
+
+    /// <summary>
+    /// Handles a config directory change from the watcher thread. Only the
+    /// configured file sets the pending flag; the flag is consumed by Update.
+    /// </summary>
+    private void OnConfigFileEvent(object sender, FileSystemEventArgs e)
+    {
+        if (!IsConfigFileName(e.Name))
+            return;
+        Interlocked.Exchange(ref _configFileChangePending, 1);
+    }
+
+    /// <summary>
+    /// Handles a rename in the config directory, including an editor that
+    /// saves by replacing the config file with a temporary file.
+    /// </summary>
+    private void OnConfigFileRenamed(object sender, RenamedEventArgs e)
+    {
+        if (!IsConfigFileName(e.Name) && !IsConfigFileName(e.OldName))
+            return;
+        Interlocked.Exchange(ref _configFileChangePending, 1);
+    }
+
+    /// <summary>
+    /// Handles a watcher error. A buffer overflow drops individual events but
+    /// the watcher keeps running, so the pending flag makes Update compare the
+    /// file timestamp once and catch up. Any other error stops the watcher, so
+    /// Update disposes it and falls back to the periodic timestamp poll.
+    /// </summary>
+    private void OnConfigWatcherError(object sender, ErrorEventArgs e)
+    {
+        if (e?.GetException() is not InternalBufferOverflowException)
+            Interlocked.Exchange(ref _configWatcherFailed, 1);
+        Interlocked.Exchange(ref _configFileChangePending, 1);
+    }
+
+    private bool IsConfigFileName(string name)
+    {
+        return !string.IsNullOrEmpty(name)
+            && string.Equals(name, _configFileName, StringComparison.OrdinalIgnoreCase);
+    }
+
+    /// <summary>
+    /// Returns true when the config file may have changed: the watcher raised
+    /// an event since the last check, or, when no watcher is active, the
+    /// fallback poll interval elapsed. Update then reads the file timestamp
+    /// once and reloads only when it differs, so the mod's own config writes
+    /// and repeated events from one save do not trigger a reload. A fatal
+    /// watcher error disposes the watcher and switches to the periodic poll.
+    /// </summary>
+    private bool ConsumeConfigFileChange()
+    {
+        if (_configWatcher != null)
+        {
+            if (Interlocked.Exchange(ref _configWatcherFailed, 0) != 0)
+            {
+                DisposeConfigWatcher();
+                Log.LogWarning(
+                    "Configuration file watcher stopped after an error, using the periodic check instead."
+                );
+                _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
+            }
+            return Interlocked.Exchange(ref _configFileChangePending, 0) != 0;
+        }
+        if (Time.unscaledTime < _nextConfigCheckTime)
+            return false;
+        _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
+        return true;
+    }
+
+    private void DisposeConfigWatcher()
+    {
+        FileSystemWatcher watcher = _configWatcher;
+        _configWatcher = null;
+        if (watcher == null)
+            return;
+        try
+        {
+            watcher.EnableRaisingEvents = false;
+            watcher.Changed -= OnConfigFileEvent;
+            watcher.Created -= OnConfigFileEvent;
+            watcher.Deleted -= OnConfigFileEvent;
+            watcher.Renamed -= OnConfigFileRenamed;
+            watcher.Error -= OnConfigWatcherError;
+            watcher.Dispose();
+        }
+        catch (Exception) { }
+    }
+
     private void OnDestroy()
     {
+        DisposeConfigWatcher();
         Config.SettingChanged -= OnConfigSettingChanged;
         Config.ConfigReloaded -= OnConfigReloaded;
         ConsoleCommands.UnregisterAll();

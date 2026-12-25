@@ -1073,6 +1073,10 @@ internal static class ProfileVerificationTests
                     && HasCall(updateIl, ArmorBiomeConfigType, "ReloadBiomeOrder")
             );
             Check.True(
+                "Update consumes config file watcher events instead of polling the file every second",
+                HasCall(updateIl, plugin.TypeName, "ConsumeConfigFileChange")
+            );
+            Check.True(
                 "Update refreshes BiomeOrder when modded biome names become available",
                 HasCall(updateIl, ArmorBiomeConfigType, "RefreshBiomeOrderIfCatalogChanged")
                     && HasCall(updateIl, "UnityEngine.Time", "get_unscaledTime")
@@ -1122,6 +1126,88 @@ internal static class ProfileVerificationTests
             HasCall(readConfigTimeIl, "System.IO.File", "Exists")
                 && HasCall(readConfigTimeIl, "System.IO.File", "GetLastWriteTimeUtc")
         );
+        Check.True(
+            "Awake starts the config file watcher",
+            HasCall(awakeIl, plugin.TypeName, "StartConfigWatcher")
+        );
+        var startWatcherIl = mod.DecodeIl(plugin.TypeName, "StartConfigWatcher");
+        Check.True(
+            "StartConfigWatcher watches the config directory with a FileSystemWatcher and handles file events, renames and errors",
+            startWatcherIl.Any(i =>
+                i.OpCode == "newobj" && i.TargetType == "System.IO.FileSystemWatcher"
+            )
+                && HasCall(startWatcherIl, "BepInEx.Configuration.ConfigFile", "get_ConfigFilePath")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "set_Path")
+                && HasCall(
+                    startWatcherIl,
+                    "System.IO.FileSystemWatcher",
+                    "set_IncludeSubdirectories"
+                )
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "set_EnableRaisingEvents")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "add_Changed")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "add_Created")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "add_Deleted")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "add_Renamed")
+                && HasCall(startWatcherIl, "System.IO.FileSystemWatcher", "add_Error")
+                && HasCall(startWatcherIl, "System.Threading.Interlocked", "Exchange")
+                && HasCall(startWatcherIl, "BepInEx.Logging.ManualLogSource", "LogWarning")
+        );
+        var configEventIl = mod.DecodeIl(plugin.TypeName, "OnConfigFileEvent");
+        var configRenamedIl = mod.DecodeIl(plugin.TypeName, "OnConfigFileRenamed");
+        var watcherErrorIl = mod.DecodeIl(plugin.TypeName, "OnConfigWatcherError");
+        Check.True(
+            "Config file watcher handlers filter the file name and set the pending flag through Interlocked.Exchange",
+            HasCall(configEventIl, plugin.TypeName, "IsConfigFileName")
+                && HasCall(configEventIl, "System.Threading.Interlocked", "Exchange")
+                && HasCall(configRenamedIl, plugin.TypeName, "IsConfigFileName")
+                && HasCall(configRenamedIl, "System.Threading.Interlocked", "Exchange")
+                && HasCall(watcherErrorIl, "System.Threading.Interlocked", "Exchange")
+        );
+        Check.True(
+            "OnConfigWatcherError treats buffer overflow as non-fatal and marks any other error as a watcher failure",
+            watcherErrorIl.Any(i =>
+                i.OpCode == "isinst" && i.TargetType == "System.IO.InternalBufferOverflowException"
+            )
+                && watcherErrorIl.Any(i =>
+                    i.TargetType == plugin.TypeName && i.TargetMember == "_configWatcherFailed"
+                )
+        );
+        var consumeConfigChangeIl = mod.DecodeIl(plugin.TypeName, "ConsumeConfigFileChange");
+        Check.True(
+            "ConsumeConfigFileChange reads the watcher flag without disk access and keeps the polling fallback",
+            HasCall(consumeConfigChangeIl, "System.Threading.Interlocked", "Exchange")
+                && consumeConfigChangeIl.Any(i =>
+                    i.OpCode == "ldfld"
+                    && i.TargetType == plugin.TypeName
+                    && i.TargetMember == "_configWatcher"
+                )
+                && consumeConfigChangeIl.Any(i =>
+                    i.TargetType == plugin.TypeName && i.TargetMember == "_nextConfigCheckTime"
+                )
+                && !HasCall(consumeConfigChangeIl, "System.IO.File", "GetLastWriteTimeUtc")
+                && !HasCall(consumeConfigChangeIl, "System.IO.File", "Exists")
+        );
+        Check.True(
+            "ConsumeConfigFileChange disposes a failed watcher and logs the switch to the periodic poll",
+            HasCall(consumeConfigChangeIl, plugin.TypeName, "DisposeConfigWatcher")
+                && HasCall(consumeConfigChangeIl, "BepInEx.Logging.ManualLogSource", "LogWarning")
+                && consumeConfigChangeIl.Any(i =>
+                    i.TargetType == plugin.TypeName && i.TargetMember == "_configWatcherFailed"
+                )
+        );
+        var disposeWatcherIl = mod.DecodeIl(plugin.TypeName, "DisposeConfigWatcher");
+        Check.True(
+            "DisposeConfigWatcher stops events, removes the handlers and disposes the watcher",
+            HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "set_EnableRaisingEvents")
+                && HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "remove_Changed")
+                && HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "remove_Created")
+                && HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "remove_Deleted")
+                && HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "remove_Renamed")
+                && HasCall(disposeWatcherIl, "System.IO.FileSystemWatcher", "remove_Error")
+                && disposeWatcherIl.Any(i =>
+                    (i.OpCode == "call" || i.OpCode == "callvirt") && i.TargetMember == "Dispose"
+                )
+        );
 
         MethodData onDestroy = type.Methods.FirstOrDefault(m =>
             m.Name == "OnDestroy" && m.Parameters.Count == 0
@@ -1139,6 +1225,10 @@ internal static class ProfileVerificationTests
                         "remove_ConfigReloaded"
                     )
                     && HasCall(destroyIl, "HarmonyLib.Harmony", "UnpatchSelf")
+            );
+            Check.True(
+                "OnDestroy disposes the config file watcher",
+                HasCall(destroyIl, plugin.TypeName, "DisposeConfigWatcher")
             );
         }
 

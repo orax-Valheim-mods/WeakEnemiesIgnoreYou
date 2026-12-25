@@ -1456,8 +1456,8 @@ It runs three groups of checks:
   absence of any later aggro write, that the mod never resets the vanilla combat timers
   (`m_timeSinceAttacking`, `m_timeSinceSensedTargetCreature`, `m_unableToAttackTargetTimer`,
   `m_pauseTimer`) and has no fixed retaliation timer, that `EnemyFear` caches `SetTarget`, that
-  `Update` reloads the config when its file timestamp changes, calls
-  `ArmorBiomeConfig.ReloadBiomeOrder` and polls
+  `Update` consumes config file watcher events and reloads the config when its file timestamp
+  changes, calls `ArmorBiomeConfig.ReloadBiomeOrder` and polls
   `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged`, that `Update` calls
   `ArmorBiomeScore.LogArmorDetailsIfEnabled` for `Player.m_localPlayer`, that `Awake` binds the
   three `General` entries directly and delegates to `DiagnosticConfig.Bind`, `ScoringConfig.Bind`
@@ -1937,11 +1937,36 @@ targeting.
 
 ## Performance
 
-- `Plugin.Update` polls the config file timestamp (`ReadConfigWriteTimeUtc`) at most once per
-  `ConfigCheckInterval` (1 s, `Time.unscaledTime`) instead of every frame; the biome catalog poll
-  (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (15 s). Config reload and
-  biome refresh can therefore lag up to 1 s and 15 s. `Awake` sets `_nextConfigCheckTime` and
-  `_nextBiomeRefreshTime`.
+- The config file is watched with a `FileSystemWatcher` instead of being polled every second on
+  the main thread. `Awake` calls `StartConfigWatcher` after the baseline `_configWriteTimeUtc`
+  read. It watches the directory of `Config.ConfigFilePath` (`Filter = "*"`,
+  `IncludeSubdirectories = false`) and subscribes `OnConfigFileEvent` to Changed, Created and
+  Deleted, `OnConfigFileRenamed` to Renamed and `OnConfigWatcherError` to Error. The handlers run
+  on a background thread, touch no Unity or BepInEx API, keep only events whose `Name` or
+  `OldName` matches the config file name (`IsConfigFileName`, ordinal ignore case) and set
+  `_configFileChangePending` with `Interlocked.Exchange`. `StartConfigWatcher` sets the pending
+  flag once after enabling the watcher so the first `Update` compares the timestamp once and sees
+  a change made between the baseline read and the watcher start. `OnConfigWatcherError` treats an
+  `InternalBufferOverflowException` (events dropped while the watcher keeps running) as
+  non-fatal by setting only the pending flag so the timestamp comparison catches up; any other
+  error (or null event arguments) sets `_configWatcherFailed` and the pending flag.
+  `Plugin.Update` each frame calls `ConsumeConfigFileChange()`: with an active watcher it only
+  reads and clears the pending flag through `Interlocked.Exchange` (no disk access), and only a
+  pending flag makes `Update` read `ReadConfigWriteTimeUtc` once and call `Config.Reload()` when
+  the timestamp differs from `_configWriteTimeUtc`, so the mod's own config writes (`AcceptedBiomes`
+  saves) and repeated events from one save do not trigger a reload. When `_configWatcherFailed`
+  is set, `ConsumeConfigFileChange()` calls `DisposeConfigWatcher`, logs `Configuration file
+  watcher stopped after an error, using the periodic check instead.` and switches to the polling
+  fallback: `ConsumeConfigFileChange()` compares `Time.unscaledTime` with `_nextConfigCheckTime`
+  and returns true at most once per `ConfigCheckInterval` (1 s), which keeps the previous
+  timestamp poll. The same polling fallback runs when the watcher cannot start (missing path or
+  exception; `StartConfigWatcher` logs `Could not watch the configuration file, using the
+  periodic check instead: <message>` and leaves `_configWatcher` null). `OnDestroy` calls
+  `DisposeConfigWatcher`, which stops raising events, removes the handlers and disposes the
+  watcher. Config reload applies on the next `Update` after the file change when the watcher is
+  active, or lags up to 1 s in the polling fallback. The biome catalog poll
+  (`RefreshBiomeOrderIfCatalogChanged`) still runs every `BiomeRefreshInterval` (15 s); `Awake`
+  sets `_nextConfigCheckTime` and `_nextBiomeRefreshTime`.
 - The armor message and armor log are event-driven. `Plugin.Update` each frame only reads the
   single `ArmorBiomeScore.ConsumeLocalArmorRefresh()` boolean; it checks no activation, settings,
   armor version or armor result while the flag is false. The pending flag is set by
