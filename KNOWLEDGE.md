@@ -2114,22 +2114,21 @@ targeting.
   Y 43.5 instead of the original 46.4. Valheim was closed.
 - Valheim Performance Monitor 1.0.2 Diagnose run in the Gale `dev` profile (2026-12-25 18:20
   local, world `test1`, character `test`, Debug DLL loaded by Script Engine from
-  `BepInEx/scripts/WeakEnemiesIgnoreYou`, 60 s, 3600 frames): 60.00 FPS average, min/max
-  59.80/60.06, 0 hitches, 0 errors, 0 warnings, 0 exceptions; CPU main 6.37 ms (p99 8.69, max
-  12.38), CPU render 2.06 ms, GPU 12.91 ms (p99 15.90, max 17.74) with 10.29 ms waiting for the
-  GPU or VSync, so the run is GPU-bound; Scripts Update 1.18 ms, FixedUpdate 1.03 ms, LateUpdate
-  0.44 ms; 32.7 KB/frame allocated, 3 GCs with 0 ms pause. The census listed 16 Goblin (14 near),
-  3 GoblinArcher (3 near), 3 Deathsquito, 1 Player and 29 `vfx_player_hit` near objects, and the
-  run logged 147 `Player.OnDamaged` calls, so the targeting path ran under combat and fire
-  damage. VPM did not probe WeakEnemiesIgnoreYou: Diagnose covers assemblies found in the
-  `BepInEx/plugins` and `BepInEx/patchers` directories (`loadedModAssembliesScope`), and a Script
-  Engine mod loaded from `BepInEx/scripts` is absent from the 23-mod Diagnose table and
-  `diagnose.csv`, so its time and allocations are not attributed; it appears only in
-  `patches.csv` (7 patches: `BaseAI.FindEnemy()` prefix with `can_skip=1`, shared postfixes on
-  `Humanoid.EquipItem`, `Humanoid.UnequipItem` and `Player.SetLocalPlayer`, postfix on
-  `MonsterAI.DoAttack`, prefixes on `MonsterAI.OnDamaged` and `MonsterAI.UpdateTarget`; no
-  transpilers, no risk flag). VPM's findings were the GPU/VSync wait, 4 game methods with two or
-  more transpilers (Zen.ModLib, ZenUI, Jotunn; none from this mod) and the F8 key shared with
-  Test2 (starting a run with F8 also runs Test2's action; start from the menu or change the
-  key). Measuring this mod with Diagnose needs it loaded as a regular plugin from
-  `BepInEx/plugins` with the `BepInEx/scripts` copy removed to avoid a duplicate GUID.
+  `BepInEx/scripts/WeakEnemiesIgnoreYou`, 60 s, 3600 frames): 60.00 FPS average (VSync 1),
+  min/max 59.80/60.06, 0 hitches, game log 0 errors/warnings/exceptions; CPU main 6.37 ms (p99
+  8.69, max 12.38), CPU render 2.06 ms, GPU 12.91 ms (p99 15.90, max 17.74) with 10.29 ms
+  waiting for the GPU or VSync (GPU-bound likely); Scripts Update 1.18 ms, FixedUpdate 1.03 ms,
+  LateUpdate 0.44 ms; 32.7 KB/frame allocated, 3 GCs with pauses up to 0.02 ms. The census
+  listed 16 Goblin (14 near), 3 GoblinArcher (3 near), 3 Deathsquito, 1 Player and 29
+  `vfx_player_hit` near objects, and `diagnose.csv` counted 147 `Player.OnDamaged` calls, so the
+  fear check ran with the player under attack. VPM did not probe WeakEnemiesIgnoreYou: Diagnose
+  covers assemblies in the `BepInEx/plugins` and `BepInEx/patchers` directories
+  (`loadedModAssembliesScope`), and a Script Engine mod loaded from `BepInEx/scripts` is absent
+  from the 23-mod Diagnose table and `diagnose.csv`; in the per-mod Diagnose data it appears
+  only as 7 `patches.csv` rows (`BaseAI.FindEnemy()` prefix with `can_skip=1`, three postfixes
+  flagged shared, no transpiler), so VPM does not attribute time or allocations to it. VPM's
+  notices were the GPU/VSync wait, 4 game methods rewritten by more than one mod via
+  transpilers (Zen.ModLib, ZenUI, Jotunn, Server Devcommands; none from this mod) and F8 shared
+  with Test2 (see `summary.txt`). Measuring this mod with Diagnose would need a test run with it
+  loaded as a regular plugin from `BepInEx/plugins` and the `BepInEx/scripts` copy removed to
+  avoid a duplicate GUID.
