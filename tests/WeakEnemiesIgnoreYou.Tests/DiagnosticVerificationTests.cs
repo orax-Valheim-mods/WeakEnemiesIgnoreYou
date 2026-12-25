@@ -324,6 +324,24 @@ internal static class DiagnosticVerificationTests
             HasCall(notifyArmorChanged, CrownEquipmentType, "Invalidate")
                 && HasCall(notifyArmorChanged, ArmorBiomeScoreType, "RequestLocalArmorRefresh")
         );
+        int categoryCall = IndexOfCall(notifyArmorChanged, ItemCategoryAdapterType, "GetCategory");
+        int armorVersionStore = -1;
+        for (int i = 0; i < notifyArmorChanged.Count; i++)
+        {
+            if (
+                notifyArmorChanged[i].OpCode == "stsfld"
+                && notifyArmorChanged[i].TargetType == ArmorBiomeScoreType
+                && notifyArmorChanged[i].TargetMember == "_localArmorVersion"
+            )
+            {
+                armorVersionStore = i;
+                break;
+            }
+        }
+        Check.True(
+            "NotifyLocalArmorChanged increments the armor version only after the armor category check",
+            categoryCall >= 0 && armorVersionStore > categoryCall
+        );
         Check.True(
             "ArmorBiomeScore exposes event-driven refresh request and consume methods",
             armorBiome.Methods.Any(m =>

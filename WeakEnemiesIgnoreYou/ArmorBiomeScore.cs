@@ -16,12 +16,6 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class ArmorBiomeScore
 {
-    // Only the expensive source signature scan (one FindObjectsOfTypeAll pass
-    // over loaded MonoBehaviours and string building) runs at this interval.
-    // The cheap source counters and the cached index are checked on every
-    // GetIngredientIndex call.
-    private const float IndexRefreshInterval = 30f;
-
     private static readonly Dictionary<Character, CachedBiome> Cache =
         new Dictionary<Character, CachedBiome>();
 
@@ -47,9 +41,9 @@ internal static class ArmorBiomeScore
     private static bool _armorMessageWasActive;
     private static int _armorMessageGeneration;
     private static int _localArmorVersion;
+    private static int _indexArmorVersion;
     private static bool _localArmorRefreshPending;
     private static string _pauseBiomeMessage;
-    private static float _nextIndexRefreshTime;
 
     private struct CachedBiome
     {
@@ -317,7 +311,8 @@ internal static class ArmorBiomeScore
     /// the cached armor result and the cached crown state, and marks the
     /// armor message and the armor log for one refresh on the next Update.
     /// Called by the Humanoid equip and unequip patches. Never changes
-    /// targeting.
+    /// targeting. Only armor items advance `_localArmorVersion`, so frequent
+    /// weapon and shield changes do not trigger the source signature check.
     /// </summary>
     public static void NotifyLocalArmorChanged(Character character, ItemDrop.ItemData item)
     {
@@ -764,10 +759,10 @@ internal static class ArmorBiomeScore
             && _indexRecipeCount == recipeCount
             && _indexPrefabCount == prefabCount
             && _indexVegetationCount == vegetationCount;
-        float now = Time.time;
-        if (sameSources && now < _nextIndexRefreshTime)
+        // The expensive source signature scan runs only after an armor change
+        // or when the sources must be rebuilt.
+        if (sameSources && _indexArmorVersion == _localArmorVersion)
             return _index;
-        _nextIndexRefreshTime = now + IndexRefreshInterval;
         string sourceSignature = GetIndexSourceSignature(
             out Smelter[] smelters,
             out Fermenter[] fermenters,
@@ -776,6 +771,7 @@ internal static class ArmorBiomeScore
             out Plant[] plants,
             out Beehive[] beehives
         );
+        _indexArmorVersion = _localArmorVersion;
         if (
             sameSources
             && string.Equals(_indexSourceSignature, sourceSignature, StringComparison.Ordinal)

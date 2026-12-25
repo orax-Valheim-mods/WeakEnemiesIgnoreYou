@@ -1487,7 +1487,7 @@ internal static class PatchVerificationTests
             );
             var getIndex = mod.DecodeIl(ArmorBiomeScoreType, "GetIngredientIndex");
             Check.True(
-                "ArmorBiomeScore.GetIngredientIndex builds the dynamic index from ObjectDB, ZNetScene and ZoneSystem and compares one source signature",
+                "ArmorBiomeScore.GetIngredientIndex builds the dynamic index from ObjectDB, ZNetScene and ZoneSystem and checks the source signature only after an armor change",
                 HasCall(getIndex, "ObjectDB", "get_instance")
                     && HasCall(getIndex, "ZNetScene", "get_instance")
                     && HasCall(getIndex, "ZoneSystem", "get_instance")
@@ -1496,6 +1496,20 @@ internal static class PatchVerificationTests
                     && HasField(getIndex, "ZoneSystem", "m_vegetation")
                     && HasCall(getIndex, ArmorBiomeScoreType, "GetIndexSourceSignature")
                     && HasCall(getIndex, ArmorBiomeScoreType, "BuildIngredientIndex")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_localArmorVersion")
+                    && getIndex.Any(i =>
+                        i.OpCode == "ldsfld"
+                        && i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "_indexArmorVersion"
+                    )
+                    && getIndex.Any(i =>
+                        i.OpCode == "stsfld"
+                        && i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "_indexArmorVersion"
+                    )
+                    && !getIndex.Any(i =>
+                        i.TargetType == "UnityEngine.Time" && i.TargetMember == "get_time"
+                    )
             );
             var sourceSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetIndexSourceSignature");
             var findSources = mod.DecodeIl(ArmorBiomeScoreType, "FindIndexSources");

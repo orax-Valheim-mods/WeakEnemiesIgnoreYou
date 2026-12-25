@@ -329,10 +329,11 @@ the Gale `dev` profile.
   upgrader entries), conversions, a Swamp armor piece with two BlackForest pieces, and non-armor
   equipped items through these same helpers.
 - `GetIngredientIndex` builds the index lazily and rebuilds it when the `ObjectDB`, `ZNetScene` or
-  `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or when the
-  content of conversions, spawners, plants or beehives changes. `GetIndexSourceSignature` scans
-  those sources once, builds one signature string from their fields and passes the same arrays to
-  `BuildIngredientIndex` only when a rebuild is needed. `FindIndexSources` does one
+  `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or after an
+  armor change when the content of conversions, spawners, plants or beehives changes.
+  `GetIndexSourceSignature` scans those sources once, builds one signature string from their
+  fields and passes the same arrays to `BuildIngredientIndex` only when a rebuild is needed.
+  `FindIndexSources` does one
   `Resources.FindObjectsOfTypeAll<MonoBehaviour>()` pass and filters the result into the six source
   arrays (`Smelter`, `Fermenter`, `CookingStation`, `SpawnSystemList`, `Plant`, `Beehive`), keeping
   the scan order. Each typed `Resources.FindObjectsOfTypeAll<T>()` call walked every loaded object,
@@ -343,9 +344,14 @@ the Gale `dev` profile.
   (1 sample per 60 s window) to 11.5-14.0 ms (2 samples per window, one method instrumented;
   with all 327 methods instrumented the extra hook overhead raised it to about 15-16 ms). The
   result stays below the 16.7 ms frame budget at 60 FPS, and `weakenemiesignoreyou armorinfo` still
-  reports Mountain rank 3 for the four equipped wolf and drake pieces. The expensive scan runs at most once per
-  `IndexRefreshInterval` (30 s); the cheap instance and count checks still run on every
-  `GetIngredientIndex` call, and a changed instance or count rebuilds immediately. `BuildIngredientIndex` reads
+  reports Mountain rank 3 for the four equipped wolf and drake pieces. The expensive scan runs
+  only after a local armor change (an armor item is equipped or unequipped, which increments
+  `_localArmorVersion`) on the next `GetIngredientIndex` call, or when the index must be rebuilt
+  from changed sources; `GetIngredientIndex` compares `_localArmorVersion` with
+  `_indexArmorVersion`, updated after each scan, and weapon and shield changes do not increment
+  `_localArmorVersion`. The cheap instance and count checks still run on every
+  `GetIngredientIndex` call, and a changed instance or count rebuilds immediately with a fresh
+  signature. `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
   `Fermenter` and `CookingStation` collected by `FindIndexSources`, enabled
   `ZoneSystem.m_vegetation` prefabs, `SpawnSystemList.m_spawners` (skipping disabled spawners and
@@ -399,7 +405,9 @@ the Gale `dev` profile.
   its next cache check, at most `ScoringCacheDuration` seconds later (default 1 s) through
   `CanReuseLocalResult`, `GearScore.Get` and `CrownEquipment.IsEquipped`. The same bypass also
   delays a Crown of Valheim active-state change until the next event; the scoring path's
-  `CrownEquipment` cache refreshes on its own after the same delay.
+  `CrownEquipment` cache refreshes on its own after the same delay. The bypass also leaves
+  `_localArmorVersion` unchanged, so the source signature scan waits for a real armor equip or
+  unequip, a source instance or count change, or a world reload.
 - `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
   `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
   `BuildArmorResult` stores the biome rank (`BiomeRules.GetRank(order, biome)`) in
@@ -1809,9 +1817,9 @@ ingredients (`BoneFragments`, `CrownJewel`, `Fish4_cave`, `GoldOre`, `TrophyCult
 assets, not always-loaded open-world data. Unknown ingredients are ignored. The highest biome among
 all ingredient biomes of all equipped armor pieces is retained according to `BiomeOrder`. The index
 is rebuilt when the `ObjectDB`, `ZNetScene` or `ZoneSystem` instance or the recipe, prefab or
-vegetation counts change, or when conversion, spawner, plant or beehive content changes; these
-sources are scanned once per check. Resolved biome sets are returned as copies, so callers cannot
-modify the index cache.
+vegetation counts change, or after an armor change when conversion, spawner, plant or beehive
+content changes; the source signature scan runs only for an armor change or a source rebuild.
+Resolved biome sets are returned as copies, so callers cannot modify the index cache.
 
 ## Biome order discovery
 
@@ -1943,11 +1951,13 @@ targeting.
   `Player.SetLocalPlayer` postfix requests the same pending refresh so a world load or plugin
   reload shows the message once, and the config event handlers do the same when `Enabled`,
   `ScoreMethod`, the message options or another mod setting changes in memory.
-- `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks and runs the
+- `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks on every call; the
   `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
-  cooking stations, spawn lists, plants and beehives) at most once per `IndexRefreshInterval`
-  (30 s, `Time.time`) while the object instances and counts are unchanged; a changed object
-  instance or count still rebuilds immediately.
+  cooking stations, spawn lists, plants and beehives) runs only when `_localArmorVersion` differs
+  from `_indexArmorVersion` (armor items equipped or unequipped) or when a changed object instance
+  or count rebuilds the index. The scan stores the current armor version in `_indexArmorVersion`.
+  Weapon and shield changes do not increment `_localArmorVersion`, so their frequent equip and
+  unequip events stay cheap.
 - `BiomeRules.GetRank` uses `NormalizedEquals`, an allocation-free comparison that ignores outer
   whitespace, inner spaces, hyphens and underscores and matches case-insensitively, instead of
   building normalized strings on every rank lookup. `HasNameText` keeps the previous behavior
