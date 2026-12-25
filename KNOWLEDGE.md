@@ -2180,3 +2180,24 @@ targeting.
   only `log shows WeakEnemiesIgnoreYou loaded by Script Engine from the scripts folder`, because
   `LogOutput.log` is still the plugin trial session log; the check passes after the next normal
   launch.
+- Temporary VPM Diagnose trial setup with the v0.1.0 release commit `0bad9874` in the Gale `dev`
+  profile (2026-12-25, game closed, before relaunch): to compare the old build with current
+  `master` (`174ee1b`), `WeakEnemiesIgnoreYou.sln` was built with `dotnet build -c Debug` on a
+  detached checkout of `0bad9874` and the repository was switched back to `master` (worktree
+  clean). The old Debug DLL (SHA256
+  `0bdf6ce56e6ab2edfd146912c4e1338f582f062940b8115be87ee2a8e562e3d2`, 1949184 bytes) was copied
+  with its PDB and MDB to `BepInEx/plugins/WeakEnemiesIgnoreYou`; the current Debug build copy
+  (SHA256 `84c60951...`, 1959424 bytes) was moved from `BepInEx/scripts/WeakEnemiesIgnoreYou` to
+  `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou`, so Script Engine does not load a second copy, and
+  `WeakEnemiesIgnoreYou/bin/Debug/net48` was restored to the current build files. The config
+  `BepInEx/config/orax.WeakEnemiesIgnoreYou.cfg` (9921 bytes) is backed up at
+  `BepInEx/_vpm_trial/orax.WeakEnemiesIgnoreYou.cfg.backup`; `0bad9874` binds the same keys as
+  `master` except `ScoringCacheDuration` (added later). Restore after the run: delete
+  `BepInEx/plugins/WeakEnemiesIgnoreYou`, move `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` back to
+  `BepInEx/scripts/WeakEnemiesIgnoreYou`, copy the config backup over
+  `BepInEx/config/orax.WeakEnemiesIgnoreYou.cfg` if the old build rewrote it, then remove
+  `BepInEx/_vpm_trial`. The next Diagnose run should probe the old build as a plugin for
+  comparison with the 0.0185 ms/frame and 0.017 KB/frame measured for `master` at 19:07 (folder
+  `2026-12-25/180728-359-ef9bf46e321648409ae3ebbd15ade81a`). Do not run a Debug build during the
+  trial: the post-build step would recreate `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a
+  duplicate-GUID load failure.
