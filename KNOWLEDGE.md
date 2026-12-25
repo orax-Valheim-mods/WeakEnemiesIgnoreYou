@@ -2204,8 +2204,8 @@ targeting.
   run a Debug build during the trial: the post-build step would recreate
   `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
 - Valheim Performance Monitor Diagnose trial run with the v0.1.0 release build `0bad9874` loaded as
-  a regular BepInEx plugin in the Gale `dev` profile (2026-12-25 18:30 local, world `test1`, Debug
-  DLL SHA256 `0bdf6ce5...`, 60 s, 3128 frames, folder
+  a regular BepInEx plugin in the Gale `dev` profile (2026-12-25 19:30 local, 18:30 UTC; world
+  `test1`, Debug DLL SHA256 `0bdf6ce5...`, 60 s, 3128 frames, folder
   `2026-12-25/183032-256-5ff6d378b0884d878a403637d2b26c0c`): `LogOutput.log` shows
   `[Info   :   BepInEx] Loading [WeakEnemiesIgnoreYou 0.1.0] (orax.WeakEnemiesIgnoreYou)` and the
   mod's `WeakEnemiesIgnoreYou 0.1.0 loaded.` line, with no duplicate-GUID, load or patch error.
@@ -2234,8 +2234,9 @@ targeting.
   every second, ran the armor log and message checks on every `Update`, and used a fixed 0.25 s
   cache (`CacheDuration = 0.25f`) for the player armor result and enemy origin biome;
   `UpdateTarget` called `EnemyFear.IsFeared` with `BuildInput` on every call. The 230 hitches
-  (about 3.8 per second) line up with the 0.25 s cache refresh, and VPM found no game event in
-  those frames. Next to the `master` run at 19:07 (0.0185 ms/frame, 0.017 KB/frame, 60.00 FPS, 0
+  (about 3.8 per second, mean spacing 0.26 s) line up with the 0.25 s cache refresh; VPM found
+  no game event in those frames, and `hitches.csv` labels 223 of the 230 hitches `GPU slower
+  than CPU`. Next to the `master` run at 19:07 (0.0185 ms/frame, 0.017 KB/frame, 60.00 FPS, 0
   hitches), the old build used about 179 times more mod time (3.3092 / 0.0185) and about 636 times
   more mod allocation (10.808 / 0.017), and the mean frame time rose from 16.667 to 19.182 ms while
   `Scripts (Update)` rose from 1.22 to 4.00 ms, matching the 2.80 ms `Update` cost; `Scripts
@@ -2249,5 +2250,6 @@ targeting.
   `BepInEx/scripts/WeakEnemiesIgnoreYou` (DLL SHA256 `84c60951...`), the old build had rewritten
   the config (it moved `ScoringCacheDuration = 1` to the end), the backup was copied back (9921
   bytes, SHA256 `ee6712b5...`, mtime 19:05:15), and `BepInEx/_vpm_trial` was removed.
-  `ProfileVerificationTests` will fail only the log check until the next normal launch, because
-  `LogOutput.log` is still the old-build plugin session log.
+  Two log assertions fail until the next normal launch because `LogOutput.log` is still the
+  old-build plugin session log: the Script Engine load line and the `ScoringCacheDuration` load
+  line (`1216 passed, 2 failed`).
