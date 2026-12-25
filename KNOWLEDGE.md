@@ -2203,3 +2203,51 @@ targeting.
   suite fails while the old DLL is deployed (old patch set and master-only expectations). Do not
   run a Debug build during the trial: the post-build step would recreate
   `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
+- Valheim Performance Monitor Diagnose trial run with the v0.1.0 release build `0bad9874` loaded as
+  a regular BepInEx plugin in the Gale `dev` profile (2026-12-25 18:30 local, world `test1`, Debug
+  DLL SHA256 `0bdf6ce5...`, 60 s, 3128 frames, folder
+  `2026-12-25/183032-256-5ff6d378b0884d878a403637d2b26c0c`): `LogOutput.log` shows
+  `[Info   :   BepInEx] Loading [WeakEnemiesIgnoreYou 0.1.0] (orax.WeakEnemiesIgnoreYou)` and the
+  mod's `WeakEnemiesIgnoreYou 0.1.0 loaded.` line, with no duplicate-GUID, load or patch error.
+  Result: 52.13 FPS average (min/max 15.00/60.06, 1% low 18.46), mean frame 19.182 ms, P95/P99
+  49.991/50.013 ms, worst 66.661 ms, 230 hitches (worst 66.7 ms, 0 with GC), 1664 frames over
+  16.67 ms, 233 over 33.33 ms, 81 over 50 ms; CPU main 10.07 ms, render 2.25 ms, GPU 12.33 ms with
+  9.11 ms waiting for the GPU or VSync (GPU-bound likely); 46.3 KB/frame allocated, 3 GCs (one
+  every 17.2 s, pauses 0.0 ms); 980 draw calls, 1197 scene instances; census: 16 Goblin (14 near),
+  3 GoblinArcher (3 near), 3 Deathsquito (3 near), 1 Player, 37 `vfx_player_hit`, and 217
+  `Player.OnDamaged` calls through ValheimMCP, so the player was under attack. Diagnose probed 608
+  methods in 24 mods at about 0.20 ms/frame (previous run: 611 in 24 mods) and attributed
+  WeakEnemiesIgnoreYou 3.3092 ms/frame (3.309 in `summary.txt`, confidence high, noise floor
+  0.0051, first of all mods, ahead of Server Devcommands 0.047 and Jotunn 0.039), 10.1 calls/frame,
+  10.808 KB/frame allocation (46.2 KB/frame over all threads; top allocator, ahead of Server
+  Devcommands 5.3 and Jotunn 3.7), 6 probe targets and no transpiler. `diagnose.csv` has 5 rows:
+  `WeakEnemiesIgnoreYou.Update` 2.7979 ms/frame (3128 calls, 1 per frame, 7.7634 KB/frame),
+  `MonsterAI.UpdateTarget` prefix 0.5068 ms/frame (21600 calls, 3.0371 KB/frame),
+  `BaseAI.FindEnemy` prefix 0.0033 ms/frame (460 calls, 0.0077 KB/frame), `OnGUI` 0.0012 ms/frame
+  (6256 calls, 2 per frame) and `MonsterAI.DoAttack` postfix 0 ms/frame (178 calls); the
+  `MonsterAI.OnDamaged` target had no calls in the run. `patches.csv` has 4 mod patch rows
+  (`BaseAI.FindEnemy` prefix with `can_skip=1`, `MonsterAI.UpdateTarget` and `MonsterAI.OnDamaged`
+  prefixes, `MonsterAI.DoAttack` postfix; no `EquipItem`, `UnequipItem` or `SetLocalPlayer` patch
+  yet) plus 12 Diagnose probe rows (6 mod methods with prefix and finalizer). The old code
+  (`0bad9874`) read the config file write time on every `Update`, refreshed the biome catalog
+  (`BiomeCatalog.GetKnownBiomeNames` and `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged`)
+  every second, ran the armor log and message checks on every `Update`, and used a fixed 0.25 s
+  cache (`CacheDuration = 0.25f`) for the player armor result and enemy origin biome;
+  `UpdateTarget` called `EnemyFear.IsFeared` with `BuildInput` on every call. The 230 hitches
+  (about 3.8 per second) line up with the 0.25 s cache refresh, and VPM found no game event in
+  those frames. Next to the `master` run at 19:07 (0.0185 ms/frame, 0.017 KB/frame, 60.00 FPS, 0
+  hitches), the old build used about 179 times more mod time (3.3092 / 0.0185) and about 636 times
+  more mod allocation (10.808 / 0.017), and the mean frame time rose from 16.667 to 19.182 ms while
+  `Scripts (Update)` rose from 1.22 to 4.00 ms, matching the 2.80 ms `Update` cost; `Scripts
+  (FixedUpdate)` rose from 0.97 to 1.52 ms. Both runs called `MonsterAI.UpdateTarget` 21600 times
+  and had the same 16 Goblin, 3 GoblinArcher and 3 Deathsquito census, but they are two separate
+  sessions, not a controlled pair (draw calls 980 vs 896, `vfx_player_hit` 37 vs 50,
+  `Player.OnDamaged` 217 vs 256). This confirms that the scoring cache and refresh work in
+  `master` fixed a real cost of v0.1.0; no further mod change is justified. The profile was
+  restored after the run: `BepInEx/plugins/WeakEnemiesIgnoreYou` was removed,
+  `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` was moved back to
+  `BepInEx/scripts/WeakEnemiesIgnoreYou` (DLL SHA256 `84c60951...`), the old build had rewritten
+  the config (it moved `ScoringCacheDuration = 1` to the end), the backup was copied back (9921
+  bytes, SHA256 `ee6712b5...`, mtime 19:05:15), and `BepInEx/_vpm_trial` was removed.
+  `ProfileVerificationTests` will fail only the log check until the next normal launch, because
+  `LogOutput.log` is still the old-build plugin session log.
