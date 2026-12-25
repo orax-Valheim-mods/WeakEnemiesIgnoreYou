@@ -359,25 +359,26 @@ the Gale `dev` profile.
   event (one HelmetOdin equip call that did not change the equipped set, ArmorWolfChest unequip
   and re-equip) gave exactly 1 scan on the next index check and 0 rebuilds; the index was built
   once at plugin reload, and `armorinfo` still reported Mountain rank 3 with the original four
-  pieces after the equipment was restored. A live check of plant sources in the same session
-  (temporary probe logs removed after the test) showed that the reload build already resolved
-  Barley=[Plains], Flax=[Plains], Carrot=[Meadows,BlackForest,Plains,AshLands],
+  pieces after the equipment was restored. A live check of plant sources in a new session on the
+  same profile showed that the reload build (22 `Plant` prefab assets, no placed plants) already
+  resolved Barley=[Plains], Flax=[Plains], Carrot=[Meadows,BlackForest,Plains,AshLands],
   Turnip=[Meadows,Swamp,BlackForest,Plains,AshLands,Mistlands],
-  Onion=[Meadows,BlackForest,Plains,AshLands] and LinenThread=[Plains] from the 22 `Plant` prefab
-  assets alone (no placed plants). The four armor pieces were lost to a death in the base fire at
-  load and recovered from the tombstone; re-equipping them logged 4 armor events, gave 4 scans and
-  1 rebuild (the first post-reload scan had a different signature from the reload one, 6918 to
-  5756 chars, with the same 22 plants), and the next 3 scans skipped the rebuild (same signature).
-  Adding a plant source (a `sapling_carrot` piece spawned on cultivated ground, plus the active
-  `sapling_carrot(Clone)` placement ghost: 22 to 24 plants, signature 5756 to 5798 chars) gave 0
-  scans and 0 rebuilds in the following `GetIngredientIndex` checks until the next armor event:
-  unequipping HelmetDrake gave 1 scan and 1 rebuild with the same crop biomes as before, and
-  re-equipping it gave 1 scan and 0 rebuilds (same signature). Harvesting the grown
-  `Pickable_Carrot` gave 0 scans and 0 rebuilds. So planting or harvesting alone does not scan or
-  rebuild the index: `Resources.FindObjectsOfTypeAll` always finds every `Plant` prefab asset,
-  which already supplies all crop sources, and a grown pickable is not a scanned source. The next
-  armor change scans, and rebuilds only when the signature differs; an existing or removed `Plant`
-  instance (or its placement ghost) changes the signature but not the index content.
+  Onion=[Meadows,BlackForest,Plains,AshLands] and LinenThread=[Plains]. Two deaths in the base
+  fire (the character loaded at health 1, burning) dropped the inventory into tombstones; both
+  were recovered and the four armor pieces re-equipped, which logged 4 armor events, gave 4 scans
+  and 1 rebuild (the first post-reload scan had a different signature from the reload one, 6918
+  to 5756 chars, with the same 22 plants), and the next 3 scans skipped the rebuild (same
+  signature). Adding a plant source (the automated plant tool failed with `invalid_placement`, so
+  a `sapling_carrot` piece was console-spawned; with its active `sapling_carrot(Clone)` placement
+  ghost this gave 22 to 24 plants and a 5756 to 5798 char signature) gave 0 scans and 0 rebuilds
+  in the following `GetIngredientIndex` checks until the next armor event: unequipping
+  HelmetDrake gave 1 scan and 1 rebuild with the same crop biomes as before, and re-equipping it
+  gave 1 scan and 0 rebuilds (same signature). Harvesting a console-spawned `Pickable_Carrot`
+  gave 0 scans and 0 rebuilds. So planting or harvesting alone does not scan or rebuild the
+  index: `Resources.FindObjectsOfTypeAll` always finds every `Plant` prefab asset, which already
+  supplies all crop sources, and a grown pickable is not a scanned source. The next armor change
+  scans, and rebuilds only when the signature differs; an existing or removed `Plant` instance
+  (or its placement ghost) changes the signature but not the index content.
   `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
   `Fermenter` and `CookingStation` collected by `FindIndexSources`, enabled
