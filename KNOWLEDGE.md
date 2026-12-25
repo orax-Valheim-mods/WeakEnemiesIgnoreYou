@@ -2132,3 +2132,18 @@ targeting.
   with Test2 (see `summary.txt`). Measuring this mod with Diagnose would need a test run with it
   loaded as a regular plugin from `BepInEx/plugins` and the `BepInEx/scripts` copy removed to
   avoid a duplicate GUID.
+- Valheim Performance Monitor Diagnose trial setup in the Gale `dev` profile (2026-12-25, game
+  closed, before relaunch): to let Diagnose probe WeakEnemiesIgnoreYou as a regular plugin, the
+  Debug DLL loaded in the 18:20 Diagnose session (SHA256
+  `84c609514532000dd77981d41735d6b433e351c5649c2492777d41e390e2104b`, built 18:09) was copied
+  with its PDB and MDB to `BepInEx/plugins/WeakEnemiesIgnoreYou`, and the
+  `BepInEx/scripts/WeakEnemiesIgnoreYou` folder was moved to
+  `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou`, so Script Engine no longer loads the mod and the
+  GUID `orax.WeakEnemiesIgnoreYou` appears once; the profile config
+  `BepInEx/config/orax.WeakEnemiesIgnoreYou.cfg` is unchanged. Restore after the trial: delete
+  `BepInEx/plugins/WeakEnemiesIgnoreYou` and move `BepInEx/_vpm_trial/WeakEnemiesIgnoreYou` back
+  to `BepInEx/scripts/WeakEnemiesIgnoreYou`, then remove the empty `BepInEx/_vpm_trial` folder. Do
+  not run a Debug build during the trial: the post-build step would recreate
+  `BepInEx/scripts/WeakEnemiesIgnoreYou` and load the plugin twice. `ProfileVerificationTests`
+  expect the script layout and fail while this setup is in place. The next Diagnose run should
+  probe `WeakEnemiesIgnoreYou` and report its time and allocations.
