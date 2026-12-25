@@ -16,9 +16,10 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class ArmorBiomeScore
 {
-    // Only the expensive source signature scan (FindObjectsOfTypeAll reflection
-    // and string building) runs at this interval. The cheap source counters
-    // and the cached index are checked on every GetIngredientIndex call.
+    // Only the expensive source signature scan (one FindObjectsOfTypeAll pass
+    // over loaded MonoBehaviours and string building) runs at this interval.
+    // The cheap source counters and the cached index are checked on every
+    // GetIngredientIndex call.
     private const float IndexRefreshInterval = 30f;
 
     private static readonly Dictionary<Character, CachedBiome> Cache =
@@ -801,6 +802,53 @@ internal static class ArmorBiomeScore
         return _index;
     }
 
+    /// <summary>
+    /// Collects every loaded source object with one FindObjectsOfTypeAll pass over
+    /// MonoBehaviour instead of six separate type scans. Each per-type scan walks
+    /// every loaded object, so the six calls cost about six times the native scan.
+    /// The six source types all derive from MonoBehaviour, so filtering the one
+    /// result returns the same objects, including assets, prefabs and inactive
+    /// objects. The arrays keep the scan order.
+    /// </summary>
+    private static void FindIndexSources(
+        out Smelter[] smelters,
+        out Fermenter[] fermenters,
+        out CookingStation[] stations,
+        out SpawnSystemList[] spawnLists,
+        out Plant[] plants,
+        out Beehive[] beehives
+    )
+    {
+        MonoBehaviour[] behaviours = Resources.FindObjectsOfTypeAll<MonoBehaviour>();
+        List<Smelter> smelterList = new List<Smelter>();
+        List<Fermenter> fermenterList = new List<Fermenter>();
+        List<CookingStation> stationList = new List<CookingStation>();
+        List<SpawnSystemList> spawnList = new List<SpawnSystemList>();
+        List<Plant> plantList = new List<Plant>();
+        List<Beehive> beehiveList = new List<Beehive>();
+        foreach (MonoBehaviour behaviour in behaviours)
+        {
+            if (behaviour is Smelter smelter)
+                smelterList.Add(smelter);
+            else if (behaviour is Fermenter fermenter)
+                fermenterList.Add(fermenter);
+            else if (behaviour is CookingStation station)
+                stationList.Add(station);
+            else if (behaviour is SpawnSystemList list)
+                spawnList.Add(list);
+            else if (behaviour is Plant plant)
+                plantList.Add(plant);
+            else if (behaviour is Beehive beehive)
+                beehiveList.Add(beehive);
+        }
+        smelters = smelterList.ToArray();
+        fermenters = fermenterList.ToArray();
+        stations = stationList.ToArray();
+        spawnLists = spawnList.ToArray();
+        plants = plantList.ToArray();
+        beehives = beehiveList.ToArray();
+    }
+
     private static string GetIndexSourceSignature(
         out Smelter[] smelters,
         out Fermenter[] fermenters,
@@ -810,12 +858,14 @@ internal static class ArmorBiomeScore
         out Beehive[] beehives
     )
     {
-        smelters = Resources.FindObjectsOfTypeAll<Smelter>();
-        fermenters = Resources.FindObjectsOfTypeAll<Fermenter>();
-        stations = Resources.FindObjectsOfTypeAll<CookingStation>();
-        spawnLists = Resources.FindObjectsOfTypeAll<SpawnSystemList>();
-        plants = Resources.FindObjectsOfTypeAll<Plant>();
-        beehives = Resources.FindObjectsOfTypeAll<Beehive>();
+        FindIndexSources(
+            out smelters,
+            out fermenters,
+            out stations,
+            out spawnLists,
+            out plants,
+            out beehives
+        );
         StringBuilder signature = new StringBuilder();
         foreach (Smelter smelter in smelters)
         {

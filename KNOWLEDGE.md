@@ -332,11 +332,22 @@ the Gale `dev` profile.
   `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or when the
   content of conversions, spawners, plants or beehives changes. `GetIndexSourceSignature` scans
   those sources once, builds one signature string from their fields and passes the same arrays to
-  `BuildIngredientIndex` only when a rebuild is needed. The expensive scan runs at most once per
+  `BuildIngredientIndex` only when a rebuild is needed. `FindIndexSources` does one
+  `Resources.FindObjectsOfTypeAll<MonoBehaviour>()` pass and filters the result into the six source
+  arrays (`Smelter`, `Fermenter`, `CookingStation`, `SpawnSystemList`, `Plant`, `Beehive`), keeping
+  the scan order. Each typed `Resources.FindObjectsOfTypeAll<T>()` call walked every loaded object,
+  so the six former calls cost about six native scans (5.7-8.3 ms each, 39-43 ms per refresh in
+  the live profile); the single `MonoBehaviour` scan and filter cost about 10.6 ms in a live
+  benchmark and returned the same source counts (S=9 F=1 C=4 L=4 P=22 H=2) and signature string.
+  In ValheimProfiler on a live Plains session the `GetIndexSourceSignature` max went from 41.7 ms
+  (1 sample per 60 s window) to 11.5-14.0 ms (2 samples per window, one method instrumented;
+  with all 327 methods instrumented the extra hook overhead raised it to about 15-16 ms). The
+  result stays below the 16.7 ms frame budget at 60 FPS, and `weakenemiesignoreyou armorinfo` still
+  reports Mountain rank 3 for the four equipped wolf and drake pieces. The expensive scan runs at most once per
   `IndexRefreshInterval` (30 s); the cheap instance and count checks still run on every
   `GetIngredientIndex` call, and a changed instance or count rebuilds immediately. `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
-  `Fermenter` and `CookingStation` (`Resources.FindObjectsOfTypeAll`), enabled
+  `Fermenter` and `CookingStation` collected by `FindIndexSources`, enabled
   `ZoneSystem.m_vegetation` prefabs, `SpawnSystemList.m_spawners` (skipping disabled spawners and
   conditional multi-biome spawners; single-biome conditional spawners such as Jotun in DeepNorth
   count), `Plant.m_grownPrefabs`, and `Beehive.m_honeyItem`. `CollectPrefabSources` walks

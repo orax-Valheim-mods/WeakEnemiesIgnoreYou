@@ -1498,6 +1498,20 @@ internal static class PatchVerificationTests
                     && HasCall(getIndex, ArmorBiomeScoreType, "BuildIngredientIndex")
             );
             var sourceSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetIndexSourceSignature");
+            var findSources = mod.DecodeIl(ArmorBiomeScoreType, "FindIndexSources");
+            Check.True(
+                "ArmorBiomeScore.GetIndexSourceSignature reads every source type through one MonoBehaviour scan",
+                HasCall(sourceSignature, ArmorBiomeScoreType, "FindIndexSources")
+                    && !HasCall(sourceSignature, "UnityEngine.Resources", "FindObjectsOfTypeAll")
+                    && findSources.Count(i =>
+                        (i.OpCode == "call" || i.OpCode == "callvirt")
+                        && i.TargetType == "UnityEngine.Resources"
+                        && i.TargetMember == "FindObjectsOfTypeAll"
+                    ) == 1
+                    && findSources.Any(i =>
+                        i.TargetType == "Smelter" || i.TargetType == "Fermenter"
+                    )
+            );
             Check.True(
                 "ArmorBiomeScore.GetIndexSourceSignature includes conversions, spawners, plants and beehives content",
                 HasField(sourceSignature, "Smelter/ItemConversion", "m_from")
