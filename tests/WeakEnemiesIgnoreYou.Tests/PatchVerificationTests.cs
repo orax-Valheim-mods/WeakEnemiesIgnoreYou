@@ -1486,36 +1486,80 @@ internal static class PatchVerificationTests
                     && HasField(buildResult, ArmorBiomeScoreType + "/PlayerArmorResult", "Rank")
             );
             var getIndex = mod.DecodeIl(ArmorBiomeScoreType, "GetIngredientIndex");
+            var sourceSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetIndexSourceSignature");
+            var cachedSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetCachedSourceSignature");
+            var findSources = mod.DecodeIl(ArmorBiomeScoreType, "FindIndexSources");
             Check.True(
-                "ArmorBiomeScore.GetIngredientIndex builds the dynamic index from ObjectDB, ZNetScene and ZoneSystem and checks the source signature only after an armor change",
+                "ArmorBiomeScore.GetIngredientIndex builds the dynamic index from ObjectDB, ZNetScene and ZoneSystem instances and counts",
                 HasCall(getIndex, "ObjectDB", "get_instance")
                     && HasCall(getIndex, "ZNetScene", "get_instance")
                     && HasCall(getIndex, "ZoneSystem", "get_instance")
                     && HasField(getIndex, "ObjectDB", "m_recipes")
                     && HasField(getIndex, "ZNetScene", "m_prefabs")
                     && HasField(getIndex, "ZoneSystem", "m_vegetation")
-                    && HasCall(getIndex, ArmorBiomeScoreType, "GetIndexSourceSignature")
+                    && HasCall(getIndex, ArmorBiomeScoreType, "FindIndexSources")
+                    && getIndex.Count(i =>
+                        (i.OpCode == "call" || i.OpCode == "callvirt")
+                        && i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "FindIndexSources"
+                    ) == 1
+                    && HasCall(getIndex, ArmorBiomeScoreType, "GetCachedSourceSignature")
+                    && getIndex.Count(i =>
+                        (i.OpCode == "call" || i.OpCode == "callvirt")
+                        && i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "GetCachedSourceSignature"
+                    ) == 2
                     && HasCall(getIndex, ArmorBiomeScoreType, "BuildIngredientIndex")
-                    && HasField(getIndex, ArmorBiomeScoreType, "_localArmorVersion")
-                    && getIndex.Any(i =>
-                        i.OpCode == "ldsfld"
+                    && getIndex.Count(i =>
+                        (i.OpCode == "call" || i.OpCode == "callvirt")
                         && i.TargetType == ArmorBiomeScoreType
-                        && i.TargetMember == "_indexArmorVersion"
-                    )
-                    && getIndex.Any(i =>
-                        i.OpCode == "stsfld"
-                        && i.TargetType == ArmorBiomeScoreType
-                        && i.TargetMember == "_indexArmorVersion"
-                    )
+                        && i.TargetMember == "BuildIngredientIndex"
+                    ) == 2
                     && !getIndex.Any(i =>
                         i.TargetType == "UnityEngine.Time" && i.TargetMember == "get_time"
                     )
             );
-            var sourceSignature = mod.DecodeIl(ArmorBiomeScoreType, "GetIndexSourceSignature");
-            var findSources = mod.DecodeIl(ArmorBiomeScoreType, "FindIndexSources");
             Check.True(
-                "ArmorBiomeScore.GetIndexSourceSignature reads every source type through one MonoBehaviour scan",
-                HasCall(sourceSignature, ArmorBiomeScoreType, "FindIndexSources")
+                "ArmorBiomeScore.GetIngredientIndex never scans or rebuilds on armor changes",
+                !HasField(getIndex, ArmorBiomeScoreType, "_localArmorVersion")
+                    && !getIndex.Any(i =>
+                        i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "_indexArmorVersion"
+                    )
+                    && !HasCall(getIndex, "UnityEngine.Resources", "FindObjectsOfTypeAll")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexSourceSignature")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexSmelters")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexFermenters")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexStations")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexSpawnLists")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexPlants")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexBeehives")
+                    && HasField(getIndex, ArmorBiomeScoreType, "_indexRebuildRequested")
+            );
+            var requestIndexRebuild = mod.DecodeIl(ArmorBiomeScoreType, "RequestIndexRebuild");
+            Check.True(
+                "ArmorBiomeScore.RequestIndexRebuild marks the index for a full rebuild",
+                HasField(getIndex, ArmorBiomeScoreType, "_indexRebuildRequested")
+                    && requestIndexRebuild.Any(i =>
+                        i.OpCode == "stsfld"
+                        && i.TargetType == ArmorBiomeScoreType
+                        && i.TargetMember == "_indexRebuildRequested"
+                    )
+            );
+            Check.True(
+                "ArmorBiomeScore.GetCachedSourceSignature builds the signature from the cached source arrays",
+                HasCall(cachedSignature, ArmorBiomeScoreType, "GetIndexSourceSignature")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexSmelters")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexFermenters")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexStations")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexSpawnLists")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexPlants")
+                    && HasField(cachedSignature, ArmorBiomeScoreType, "_indexBeehives")
+                    && !HasCall(cachedSignature, "UnityEngine.Resources", "FindObjectsOfTypeAll")
+            );
+            Check.True(
+                "ArmorBiomeScore.FindIndexSources is the only source scan and reads every source type through one MonoBehaviour scan",
+                !HasCall(sourceSignature, ArmorBiomeScoreType, "FindIndexSources")
                     && !HasCall(sourceSignature, "UnityEngine.Resources", "FindObjectsOfTypeAll")
                     && findSources.Count(i =>
                         (i.OpCode == "call" || i.OpCode == "callvirt")

@@ -140,6 +140,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
                         _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
                     ConsoleCommands.Refresh();
                     ArmorBiomeScore.RequestLocalArmorRefresh();
+                    ArmorBiomeScore.RequestIndexRebuild();
                     Log.LogInfo(
                         $"Configuration reloaded. Enabled={Enabled.Value}, ExcludeBosses={ExcludeBosses.Value}, "
                             + $"ExcludeDungeons={ExcludeDungeons.Value}, "
@@ -165,7 +166,11 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
                     BiomeCatalog.GetKnownBiomeNames()
                 )
             )
+            {
                 _configWriteTimeUtc = ReadConfigWriteTimeUtc(Config.ConfigFilePath);
+                ArmorBiomeScore.RequestIndexRebuild();
+                ArmorBiomeScore.RequestLocalArmorRefresh();
+            }
             if (!ReferenceEquals(orderBefore, ArmorBiomeConfig.ActiveOrder))
                 ArmorBiomeScore.RequestLocalArmorRefresh();
         }
@@ -187,6 +192,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     private void OnConfigReloaded(object sender, EventArgs e)
     {
         ArmorBiomeScore.RequestLocalArmorRefresh();
+        ArmorBiomeScore.RequestIndexRebuild();
     }
 
     private void OnGUI()

@@ -256,16 +256,26 @@ internal static class ProfileVerificationTests
         var settingChangedHandler = mod.DecodeIl(plugin.TypeName, "OnConfigSettingChanged");
         var configReloadedHandler = mod.DecodeIl(plugin.TypeName, "OnConfigReloaded");
         Check.True(
-            "Config setting change and reload handlers request an armor refresh",
+            "Config setting change and reload handlers request an armor refresh and the reload handler requests an index rebuild",
             HasCall(
                 settingChangedHandler,
                 "WeakEnemiesIgnoreYou.ArmorBiomeScore",
                 "RequestLocalArmorRefresh"
             )
+                && !HasCall(
+                    settingChangedHandler,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                    "RequestIndexRebuild"
+                )
                 && HasCall(
                     configReloadedHandler,
                     "WeakEnemiesIgnoreYou.ArmorBiomeScore",
                     "RequestLocalArmorRefresh"
+                )
+                && HasCall(
+                    configReloadedHandler,
+                    "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                    "RequestIndexRebuild"
                 )
         );
         Check.Equal(
@@ -1099,12 +1109,18 @@ internal static class ProfileVerificationTests
                 HasCall(updateIl, "BepInEx.Logging.ManualLogSource", "LogInfo")
             );
             Check.True(
-                "Update requests an armor refresh after a config reload and when the biome order changes",
+                "Update requests an armor refresh after a config reload and when the biome order changes, and an index rebuild after a config reload or catalog change",
                 HasCall(
                     updateIl,
                     "WeakEnemiesIgnoreYou.ArmorBiomeScore",
                     "RequestLocalArmorRefresh"
-                ) && HasCall(updateIl, ArmorBiomeConfigType, "get_ActiveOrder")
+                )
+                    && HasCall(
+                        updateIl,
+                        "WeakEnemiesIgnoreYou.ArmorBiomeScore",
+                        "RequestIndexRebuild"
+                    )
+                    && HasCall(updateIl, ArmorBiomeConfigType, "get_ActiveOrder")
             );
             Check.True(
                 "Update consumes the pending armor refresh instead of polling the message every frame",

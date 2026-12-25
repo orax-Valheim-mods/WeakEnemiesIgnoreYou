@@ -320,9 +320,10 @@ internal static class DiagnosticVerificationTests
                 && notifyArmorChanged.Any(i => i.OpCode == "callvirt" && i.TargetMember == "Remove")
         );
         Check.True(
-            "NotifyLocalArmorChanged invalidates the crown cache and requests one armor refresh",
+            "NotifyLocalArmorChanged invalidates the crown cache and requests one armor refresh without an index rebuild",
             HasCall(notifyArmorChanged, CrownEquipmentType, "Invalidate")
                 && HasCall(notifyArmorChanged, ArmorBiomeScoreType, "RequestLocalArmorRefresh")
+                && !HasCall(notifyArmorChanged, ArmorBiomeScoreType, "RequestIndexRebuild")
         );
         int categoryCall = IndexOfCall(notifyArmorChanged, ItemCategoryAdapterType, "GetCategory");
         int armorVersionStore = -1;
@@ -359,12 +360,15 @@ internal static class DiagnosticVerificationTests
         );
         var requestArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "RequestLocalArmorRefresh");
         Check.True(
-            "RequestLocalArmorRefresh sets the pending flag",
+            "RequestLocalArmorRefresh sets the pending flag and never requests an index rebuild or a source scan",
             requestArmorRefresh.Any(i =>
                 i.OpCode == "stsfld"
                 && i.TargetType == ArmorBiomeScoreType
                 && i.TargetMember == "_localArmorRefreshPending"
             )
+                && !HasCall(requestArmorRefresh, ArmorBiomeScoreType, "RequestIndexRebuild")
+                && !HasCall(requestArmorRefresh, ArmorBiomeScoreType, "FindIndexSources")
+                && !HasCall(requestArmorRefresh, "UnityEngine.Resources", "FindObjectsOfTypeAll")
         );
         var consumeArmorRefresh = mod.DecodeIl(ArmorBiomeScoreType, "ConsumeLocalArmorRefresh");
         Check.True(

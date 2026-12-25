@@ -36,12 +36,18 @@ internal static class ArmorBiomeScore
     private static int _indexPrefabCount;
     private static int _indexVegetationCount;
     private static string _indexSourceSignature = "";
+    private static Smelter[] _indexSmelters = Array.Empty<Smelter>();
+    private static Fermenter[] _indexFermenters = Array.Empty<Fermenter>();
+    private static CookingStation[] _indexStations = Array.Empty<CookingStation>();
+    private static SpawnSystemList[] _indexSpawnLists = Array.Empty<SpawnSystemList>();
+    private static Plant[] _indexPlants = Array.Empty<Plant>();
+    private static Beehive[] _indexBeehives = Array.Empty<Beehive>();
+    private static bool _indexRebuildRequested;
     private static bool _armorLogsWereEnabled;
     private static int _armorLogsGeneration;
     private static bool _armorMessageWasActive;
     private static int _armorMessageGeneration;
     private static int _localArmorVersion;
-    private static int _indexArmorVersion;
     private static bool _localArmorRefreshPending;
     private static string _pauseBiomeMessage;
 
@@ -311,8 +317,10 @@ internal static class ArmorBiomeScore
     /// the cached armor result and the cached crown state, and marks the
     /// armor message and the armor log for one refresh on the next Update.
     /// Called by the Humanoid equip and unequip patches. Never changes
-    /// targeting. Only armor items advance `_localArmorVersion`, so frequent
-    /// weapon and shield changes do not trigger the source signature check.
+    /// targeting. Only armor items advance `_localArmorVersion`, which the
+    /// armor message and the armor log use to detect the change; the
+    /// ingredient index does not depend on the equipped armor and is never
+    /// scanned or rebuilt by an armor change.
     /// </summary>
     public static void NotifyLocalArmorChanged(Character character, ItemDrop.ItemData item)
     {
@@ -330,6 +338,18 @@ internal static class ArmorBiomeScore
         Cache.Remove(player);
         CrownEquipment.Invalidate(player);
         RequestLocalArmorRefresh();
+    }
+
+    /// <summary>
+    /// Marks the ingredient index for a full rebuild with a new source
+    /// discovery on the next index calculation. Called by explicit events:
+    /// the config reload handler and reload block, the biome catalog refresh
+    /// and the console command report. Armor changes never call it. Cached
+    /// armor results pick up the new index through their index reference.
+    /// </summary>
+    public static void RequestIndexRebuild()
+    {
+        _indexRebuildRequested = true;
     }
 
     /// <summary>
@@ -521,8 +541,9 @@ internal static class ArmorBiomeScore
 
     /// <summary>
     /// Returns the detailed equipped armor result for the console commands.
-    /// When forceRefresh is true, the cached result is recomputed immediately
-    /// so the command shows the current equipment.
+    /// When forceRefresh is true, the ingredient index is rebuilt with a new
+    /// source discovery and the cached result is recomputed immediately, so
+    /// the command shows the current equipment and sources.
     /// </summary>
     internal static PlayerArmorResult GetPlayerArmorReport(Player player, bool forceRefresh)
     {
@@ -533,6 +554,7 @@ internal static class ArmorBiomeScore
             };
         if (!forceRefresh)
             return GetPlayerArmorResult(player);
+        RequestIndexRebuild();
         PlayerArmorResult result = ComputePlayerBiome(player);
         if (result == null)
             result = new PlayerArmorResult
@@ -741,6 +763,19 @@ internal static class ArmorBiomeScore
         };
     }
 
+    /// <summary>
+    /// Returns the ingredient biome index. The full source discovery
+    /// (FindIndexSources) runs only when the index does not exist yet, when
+    /// the ObjectDB, ZNetScene or ZoneSystem instance or its recipe, prefab
+    /// or vegetation count changes, or when RequestIndexRebuild was called.
+    /// Otherwise the signature is recomputed from the source components kept
+    /// from the last discovery; the index is rebuilt from those cached
+    /// components only when the signature differs, so in-place source edits
+    /// are detected without a new FindObjectsOfTypeAll pass. Armor changes
+    /// never scan or rebuild the index. Components created after the last
+    /// discovery are not in the cache, but placed instances copy prefab data,
+    /// and a new prefab changes m_prefabs.Count and triggers a new discovery.
+    /// </summary>
     private static IngredientBiomeIndex GetIngredientIndex()
     {
         ObjectDB db = ObjectDB.instance;
@@ -759,43 +794,78 @@ internal static class ArmorBiomeScore
             && _indexRecipeCount == recipeCount
             && _indexPrefabCount == prefabCount
             && _indexVegetationCount == vegetationCount;
-        // The expensive source signature scan runs only after an armor change
-        // or when the sources must be rebuilt.
-        if (sameSources && _indexArmorVersion == _localArmorVersion)
+        if (!sameSources || _indexRebuildRequested)
+        {
+            FindIndexSources(
+                out Smelter[] smelters,
+                out Fermenter[] fermenters,
+                out CookingStation[] stations,
+                out SpawnSystemList[] spawnLists,
+                out Plant[] plants,
+                out Beehive[] beehives
+            );
+            _indexSmelters = smelters;
+            _indexFermenters = fermenters;
+            _indexStations = stations;
+            _indexSpawnLists = spawnLists;
+            _indexPlants = plants;
+            _indexBeehives = beehives;
+            _index = BuildIngredientIndex(
+                db,
+                zone,
+                smelters,
+                fermenters,
+                stations,
+                spawnLists,
+                plants,
+                beehives
+            );
+            _indexSourceSignature = GetCachedSourceSignature();
+            _indexDatabase = db;
+            _indexScene = scene;
+            _indexZone = zone;
+            _indexRecipeCount = recipeCount;
+            _indexPrefabCount = prefabCount;
+            _indexVegetationCount = vegetationCount;
+            // The request is cleared only after a successful rebuild, so a
+            // failed discovery or build is retried on the next call.
+            _indexRebuildRequested = false;
             return _index;
-        string sourceSignature = GetIndexSourceSignature(
-            out Smelter[] smelters,
-            out Fermenter[] fermenters,
-            out CookingStation[] stations,
-            out SpawnSystemList[] spawnLists,
-            out Plant[] plants,
-            out Beehive[] beehives
-        );
-        _indexArmorVersion = _localArmorVersion;
-        if (
-            sameSources
-            && string.Equals(_indexSourceSignature, sourceSignature, StringComparison.Ordinal)
-        )
-            return _index;
-
-        _index = BuildIngredientIndex(
-            db,
-            zone,
-            smelters,
-            fermenters,
-            stations,
-            spawnLists,
-            plants,
-            beehives
-        );
-        _indexDatabase = db;
-        _indexScene = scene;
-        _indexZone = zone;
-        _indexRecipeCount = recipeCount;
-        _indexPrefabCount = prefabCount;
-        _indexVegetationCount = vegetationCount;
-        _indexSourceSignature = sourceSignature;
+        }
+        string cachedSignature = GetCachedSourceSignature();
+        if (!string.Equals(_indexSourceSignature, cachedSignature, StringComparison.Ordinal))
+        {
+            _indexSourceSignature = cachedSignature;
+            _index = BuildIngredientIndex(
+                db,
+                zone,
+                _indexSmelters,
+                _indexFermenters,
+                _indexStations,
+                _indexSpawnLists,
+                _indexPlants,
+                _indexBeehives
+            );
+        }
         return _index;
+    }
+
+    /// <summary>
+    /// Builds the source signature string from the component arrays kept
+    /// from the last full discovery. No Unity scan and no new component
+    /// arrays: only the signature string is built from the cached components.
+    /// Destroyed components compare null and are skipped.
+    /// </summary>
+    private static string GetCachedSourceSignature()
+    {
+        return GetIndexSourceSignature(
+            _indexSmelters,
+            _indexFermenters,
+            _indexStations,
+            _indexSpawnLists,
+            _indexPlants,
+            _indexBeehives
+        );
     }
 
     /// <summary>
@@ -804,7 +874,9 @@ internal static class ArmorBiomeScore
     /// every loaded object, so the six calls cost about six times the native scan.
     /// The six source types all derive from MonoBehaviour, so filtering the one
     /// result returns the same objects, including assets, prefabs and inactive
-    /// objects. The arrays keep the scan order.
+    /// objects. The arrays keep the scan order. Called by GetIngredientIndex only
+    /// for the first build, a source instance or count change and explicit
+    /// rebuild requests; its result is cached for the signature checks.
     /// </summary>
     private static void FindIndexSources(
         out Smelter[] smelters,
@@ -845,23 +917,20 @@ internal static class ArmorBiomeScore
         beehives = beehiveList.ToArray();
     }
 
+    /// <summary>
+    /// Builds one signature string from the source component arrays. The
+    /// method only reads the given components, so it serves both the full
+    /// discovery and the cached signature check.
+    /// </summary>
     private static string GetIndexSourceSignature(
-        out Smelter[] smelters,
-        out Fermenter[] fermenters,
-        out CookingStation[] stations,
-        out SpawnSystemList[] spawnLists,
-        out Plant[] plants,
-        out Beehive[] beehives
+        Smelter[] smelters,
+        Fermenter[] fermenters,
+        CookingStation[] stations,
+        SpawnSystemList[] spawnLists,
+        Plant[] plants,
+        Beehive[] beehives
     )
     {
-        FindIndexSources(
-            out smelters,
-            out fermenters,
-            out stations,
-            out spawnLists,
-            out plants,
-            out beehives
-        );
         StringBuilder signature = new StringBuilder();
         foreach (Smelter smelter in smelters)
         {

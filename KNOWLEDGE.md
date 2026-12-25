@@ -328,57 +328,63 @@ the Gale `dev` profile.
   player returns an empty piece list and a null biome. Pure tests drive fake recipes (including
   upgrader entries), conversions, a Swamp armor piece with two BlackForest pieces, and non-armor
   equipped items through these same helpers.
-- `GetIngredientIndex` builds the index lazily and rebuilds it when the `ObjectDB`, `ZNetScene` or
-  `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or after an
-  armor change when the content of conversions, spawners, plants or beehives changes.
-  `GetIndexSourceSignature` scans those sources once, builds one signature string from their
-  fields and passes the same arrays to `BuildIngredientIndex` only when a rebuild is needed.
-  `FindIndexSources` does one
-  `Resources.FindObjectsOfTypeAll<MonoBehaviour>()` pass and filters the result into the six source
-  arrays (`Smelter`, `Fermenter`, `CookingStation`, `SpawnSystemList`, `Plant`, `Beehive`), keeping
-  the scan order. Each typed `Resources.FindObjectsOfTypeAll<T>()` call walked every loaded object,
-  so the six former calls cost about six native scans (5.7-8.3 ms each, 39-43 ms per refresh in
-  the live profile); the single `MonoBehaviour` scan and filter cost about 10.6 ms in a live
-  benchmark and returned the same source counts (S=9 F=1 C=4 L=4 P=22 H=2) and signature string.
-  In ValheimProfiler on a live Plains session the `GetIndexSourceSignature` max went from 41.7 ms
-  (1 sample per 60 s window) to 11.5-14.0 ms (2 samples per window, one method instrumented;
-  with all 327 methods instrumented the extra hook overhead raised it to about 15-16 ms). The
-  result stays below the 16.7 ms frame budget at 60 FPS, and `weakenemiesignoreyou armorinfo` still
-  reports Mountain rank 3 for the four equipped wolf and drake pieces. The expensive scan runs
-  only after a local armor change (an armor item is equipped or unequipped, which increments
-  `_localArmorVersion`) on the next `GetIngredientIndex` call, or when the index must be rebuilt
-  from changed sources; `GetIngredientIndex` compares `_localArmorVersion` with
-  `_indexArmorVersion`, updated after each scan, and weapon and shield changes do not increment
-  `_localArmorVersion`. The cheap instance and count checks still run on every
-  `GetIngredientIndex` call, and a changed instance or count rebuilds immediately with a fresh
-  signature. Live check in Valheim 1.0.32 on the Gale `dev` profile (Plains, 25 Dec 2026,
-  temporary probe logs removed after the test): weapon and shield actions (AxeStone and
-  ShieldBoneTower equips, the THSwordGold_FrostFire equip that unequipped both, then the
-  THSwordGold_FrostFire unequip) logged 8 `NotifyLocalArmorChanged` events (2 with a null item)
-  and 85 `GetIngredientIndex` checks with 0 signature scans and 0 rebuilds; each armor item
-  event (one HelmetOdin equip call that did not change the equipped set, ArmorWolfChest unequip
-  and re-equip) gave exactly 1 scan on the next index check and 0 rebuilds; the index was built
+- `GetIngredientIndex` builds the index lazily. The full source discovery (`FindIndexSources`, one
+  `Resources.FindObjectsOfTypeAll<MonoBehaviour>()` pass that filters the result into the six
+  source arrays `Smelter`, `Fermenter`, `CookingStation`, `SpawnSystemList`, `Plant` and `Beehive`,
+  keeping scan order) runs only when the index does not exist yet, when the `ObjectDB`, `ZNetScene`
+  or `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or when
+  `RequestIndexRebuild()` requested a rebuild. `RequestIndexRebuild()` is called by explicit
+  events only: the `ConfigReloaded` handler, the config reload block in `Update` (a mod or the
+  player can edit conversions, spawners, plants or beehives and reload the config), the biome
+  catalog refresh when `RefreshBiomeOrderIfCatalogChanged` returns true, and
+  `GetPlayerArmorReport(player, true)` used by the `armorinfo`, `armoringredients` and `biomes`
+  console commands. Armor changes never scan or rebuild the index: `_indexArmorVersion` is
+  removed and `_localArmorVersion` now only marks the armor message and the armor log for one
+  refresh. Each typed `Resources.FindObjectsOfTypeAll<T>()` call walked every loaded object, so the
+  six former calls cost about six native scans (5.7-8.3 ms each, 39-43 ms per refresh in the live
+  profile); the single `MonoBehaviour` scan and filter cost about 10.6 ms in a live benchmark and
+  returned the same source counts (S=9 F=1 C=4 L=4 P=22 H=2) and signature string. In
+  ValheimProfiler on a live Plains session the `GetIndexSourceSignature` max went from 41.7 ms
+  (1 sample per 60 s window) to 11.5-14.0 ms (2 samples per window, one method instrumented; with
+  all 327 methods instrumented the extra hook overhead raised it to about 15-16 ms), below the
+  16.7 ms frame budget at 60 FPS; `weakenemiesignoreyou armorinfo` still reported Mountain rank 3
+  for the four equipped wolf and drake pieces. That profile session ran the older armor-triggered
+  scan. The arrays found by the last full discovery stay cached in `_indexSmelters`,
+  `_indexFermenters`, `_indexStations`, `_indexSpawnLists`, `_indexPlants` and `_indexBeehives`.
+  `GetIndexSourceSignature` only reads the component arrays passed to it and builds one signature
+  string from conversions, spawners, plants and beehives. After discovery, every
+  `GetIngredientIndex` call with unchanged instances and counts recomputes the signature from the
+  cached components (`GetCachedSourceSignature`: a few dozen components and the signature string
+  built from them, no Unity scan) and rebuilds the index from those same cached arrays only when
+  the signature differs. In-place edits of conversions, spawners, plant grown prefabs or beehive honey items on
+  the components found at the last discovery are therefore detected on the next
+  `GetIngredientIndex` call and rebuild the index without a new `FindObjectsOfTypeAll` pass.
+  Components created after the last discovery (a newly placed smelter or plant) are not in the
+  cache; placed instances copy prefab data, so the index content is unchanged, and a new prefab
+  changes `m_prefabs.Count` and triggers a new discovery. Destroyed cached components compare null
+  and are skipped, so destroying an instance changes the signature once and rebuilds from the
+  cache without a scan. Live checks in Valheim 1.0.32 on the Gale `dev` profile (Plains,
+  25 Dec 2026, temporary probe logs removed after the test) were made with the older
+  armor-triggered scan: weapon and shield actions logged 8 `NotifyLocalArmorChanged` events (2 with
+  a null item) and 85 `GetIngredientIndex` checks with 0 signature scans and 0 rebuilds; each
+  armor item event gave exactly 1 scan on the next index check and 0 rebuilds; the index was built
   once at plugin reload, and `armorinfo` still reported Mountain rank 3 with the original four
-  pieces after the equipment was restored. A live check of plant sources in a new session on the
-  same profile showed that the reload build (22 `Plant` prefab assets, no placed plants) already
-  resolved Barley=[Plains], Flax=[Plains], Carrot=[Meadows,BlackForest,Plains,AshLands],
+  pieces after the equipment was restored. The same profile showed that the reload build (22
+  `Plant` prefab assets) already resolved Barley=[Plains], Flax=[Plains],
+  Carrot=[Meadows,BlackForest,Plains,AshLands],
   Turnip=[Meadows,Swamp,BlackForest,Plains,AshLands,Mistlands],
   Onion=[Meadows,BlackForest,Plains,AshLands] and LinenThread=[Plains]. Two deaths in the base
-  fire (the character loaded at health 1, burning) dropped the inventory into tombstones; both
-  were recovered and the four armor pieces re-equipped, which logged 4 armor events, gave 4 scans
-  and 1 rebuild (the first post-reload scan had a different signature from the reload one, 6918
-  to 5756 chars, with the same 22 plants), and the next 3 scans skipped the rebuild (same
-  signature). Adding a plant source (the automated plant tool failed with `invalid_placement`, so
-  a `sapling_carrot` piece was console-spawned; with its active `sapling_carrot(Clone)` placement
-  ghost this gave 22 to 24 plants and a 5756 to 5798 char signature) gave 0 scans and 0 rebuilds
-  in the following `GetIngredientIndex` checks until the next armor event: unequipping
-  HelmetDrake gave 1 scan and 1 rebuild with the same crop biomes as before, and re-equipping it
-  gave 1 scan and 0 rebuilds (same signature). Harvesting a console-spawned `Pickable_Carrot`
-  gave 0 scans and 0 rebuilds. So planting or harvesting alone does not scan or rebuild the
-  index: `Resources.FindObjectsOfTypeAll` always finds every `Plant` prefab asset, which already
-  supplies all crop sources, and a grown pickable is not a scanned source. The next armor change
-  scans, and rebuilds only when the signature differs; an existing or removed `Plant` instance
-  (or its placement ghost) changes the signature but not the index content.
+  fire dropped the inventory into tombstones; both were recovered and the four armor pieces
+  re-equipped, which gave 4 scans and 1 rebuild (the first post-reload scan had a different
+  signature from the reload one, 6918 to 5756 chars, with the same 22 plants). Console-spawning a
+  `sapling_carrot` piece with its active placement ghost added 2 plants (22 to 24, 5756 to 5798
+  chars) and the next armor event rebuilt the index with the same crop biomes; harvesting a
+  console-spawned `Pickable_Carrot` did not change the signature, because a grown pickable is not
+  a scanned source and `Resources.FindObjectsOfTypeAll` always finds every `Plant` prefab asset,
+  which already supplies all crop sources. An existing or removed `Plant` instance (or its
+  placement ghost) changes the signature but not the index content. The new cached-signature
+  behavior is covered by the IL checks and the Debug build; it was not yet exercised in a live
+  game session.
   `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
   `Fermenter` and `CookingStation` collected by `FindIndexSources`, enabled
@@ -434,8 +440,8 @@ the Gale `dev` profile.
   `CanReuseLocalResult`, `GearScore.Get` and `CrownEquipment.IsEquipped`. The same bypass also
   delays a Crown of Valheim active-state change until the next event; the scoring path's
   `CrownEquipment` cache refreshes on its own after the same delay. The bypass also leaves
-  `_localArmorVersion` unchanged, so the source signature scan waits for a real armor equip or
-  unequip, a source instance or count change, or a world reload.
+  `_localArmorVersion` unchanged, so the armor log and the armor message wait for the next event;
+  the ingredient index does not depend on the equipped armor, so it is unaffected.
 - `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
   `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
   `BuildArmorResult` stores the biome rank (`BiomeRules.GetRank(order, biome)`) in
@@ -744,7 +750,8 @@ the Gale `dev` profile.
   `ArmorBiomeScore.GetPlayerArmorReport(player, true)`, reads `ArmorBiomeConfig.GetMargin()` and
   `ArmorBiomeConfig.ActiveOrder`, formats `CommandRules.FormatBiomeAggression` and prints each line.
   `PrintArmorReport` reads `Player.m_localPlayer`, calls
-  `ArmorBiomeScore.GetPlayerArmorReport(player, true)` to force a fresh equipment calculation, reads
+  `ArmorBiomeScore.GetPlayerArmorReport(player, true)` to force a fresh equipment calculation with
+  a rebuilt ingredient index, reads
   `ScoringConfig.Method`, `ArmorBiomeConfig.GetMargin()` and `ArmorBiomeConfig.ActiveOrder`, formats
   the lines with `CommandRules` and writes each line with `Console.instance.Print` and
   `Log.LogInfo`. The handlers only read equipment/config state, print lines and log; they never
@@ -784,10 +791,11 @@ the Gale `dev` profile.
   `character.GetLevel()` and `GearScore.Get(character)` for each, sorts by distance and prints
   `FormatScores`. It only reads state and prints; it never changes targeting.
 - `ArmorBiomeScore.GetPlayerArmorReport(Player player, bool forceRefresh)` returns the internal
-  `PlayerArmorResult` (final biome and sorted piece entries); `forceRefresh=true` recomputes with
-  `ComputePlayerBiome` and stores the result in the scoring cache immediately so the command shows
-  the current equipment; `forceRefresh=false` reuses `GetPlayerArmorResult`. A null player returns
-  an empty result.
+  `PlayerArmorResult` (final biome and sorted piece entries); `forceRefresh=true` calls
+  `RequestIndexRebuild()` for a new source discovery, recomputes with `ComputePlayerBiome` and
+  stores the result in the scoring cache immediately so the command shows the current equipment
+  and sources; `forceRefresh=false` reuses `GetPlayerArmorResult`. A null player returns an empty
+  result.
 
 ## Score formula and NCalc
 
@@ -1845,8 +1853,10 @@ ingredients (`BoneFragments`, `CrownJewel`, `Fish4_cave`, `GoldOre`, `TrophyCult
 assets, not always-loaded open-world data. Unknown ingredients are ignored. The highest biome among
 all ingredient biomes of all equipped armor pieces is retained according to `BiomeOrder`. The index
 is rebuilt when the `ObjectDB`, `ZNetScene` or `ZoneSystem` instance or the recipe, prefab or
-vegetation counts change, or after an armor change when conversion, spawner, plant or beehive
-content changes; the source signature scan runs only for an armor change or a source rebuild.
+vegetation counts change, when `RequestIndexRebuild()` was called (config reload, biome catalog
+change or console command report), or when the signature of the cached source components changes;
+armor changes never scan or rebuild it. The full `FindObjectsOfTypeAll` scan runs only for the
+first build, an instance or count change and an explicit rebuild request.
 Resolved biome sets are returned as copies, so callers cannot modify the index cache.
 
 ## Biome order discovery
@@ -2004,13 +2014,17 @@ targeting.
   `Player.SetLocalPlayer` postfix requests the same pending refresh so a world load or plugin
   reload shows the message once, and the config event handlers do the same when `Enabled`,
   `ScoreMethod`, the message options or another mod setting changes in memory.
-- `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks on every call; the
-  `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
-  cooking stations, spawn lists, plants and beehives) runs only when `_localArmorVersion` differs
-  from `_indexArmorVersion` (armor items equipped or unequipped) or when a changed object instance
-  or count rebuilds the index. The scan stores the current armor version in `_indexArmorVersion`.
-  Weapon and shield changes do not increment `_localArmorVersion`, so their frequent equip and
-  unequip events stay cheap.
+- `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks on every call.
+  An armor change does no index work: `_indexArmorVersion` is removed and `_localArmorVersion`
+  only drives the armor message and log state. The full source scan (`FindIndexSources`: one
+  `Resources.FindObjectsOfTypeAll<MonoBehaviour>()` pass for smelters, fermenters, cooking
+  stations, spawn lists, plants and beehives) runs only on the first build, a changed object
+  instance or count, or an explicit `RequestIndexRebuild()` (config reload, biome catalog change,
+  console command report). The resulting component arrays stay cached and `GetCachedSourceSignature`
+  rebuilds the signature string from them (a few dozen components, no Unity scan); the index is
+  rebuilt from those cached arrays only when the signature differs, so
+  in-place edits of conversions, spawners, plants or beehives are still detected without a new
+  scan.
 - `BiomeRules.GetRank` uses `NormalizedEquals`, an allocation-free comparison that ignores outer
   whitespace, inner spaces, hyphens and underscores and matches case-insensitively, instead of
   building normalized strings on every rank lookup. `HasNameText` keeps the previous behavior

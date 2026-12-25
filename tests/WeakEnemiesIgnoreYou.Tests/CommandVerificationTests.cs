@@ -215,8 +215,9 @@ internal static class CommandVerificationTests
         );
         var report = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerArmorReport");
         Check.True(
-            "ArmorBiomeScore.GetPlayerArmorReport forces a fresh detailed calculation and caches it",
-            HasCall(report, ArmorBiomeScoreType, "ComputePlayerBiome")
+            "ArmorBiomeScore.GetPlayerArmorReport forces a fresh detailed calculation with a rebuilt index and caches it",
+            HasCall(report, ArmorBiomeScoreType, "RequestIndexRebuild")
+                && HasCall(report, ArmorBiomeScoreType, "ComputePlayerBiome")
                 && HasCall(report, ArmorBiomeScoreType, "GetPlayerArmorResult")
                 && HasField(report, ArmorBiomeScoreType, "Cache")
                 && HasField(report, ArmorBiomeScoreType + "/CachedBiome", "Result")
