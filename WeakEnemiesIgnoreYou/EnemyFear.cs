@@ -31,6 +31,18 @@ internal static class EnemyFear
     {
         public string Line;
         public int Generation;
+        public IScoringMethod Method;
+        public string EnemyName;
+        public string PlayerName;
+        public string PlayerBiome;
+        public string EnemyBiome;
+        public int PlayerRank;
+        public int EnemyRank;
+        public int Margin;
+        public FearRules.Decision Decision;
+        public string Reason;
+        public float PlayerScore;
+        public float EnemyScore;
     }
 
     private static readonly ConditionalWeakTable<MonsterAI, Retaliation> Retaliations =
@@ -122,34 +134,70 @@ internal static class EnemyFear
 
         string playerBiome = ArmorBiomeScore.GetPlayerBiome(player);
         string enemyBiome = ArmorBiomeScore.GetEnemyBiome(ai);
-        int playerRank = BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, playerBiome);
-        int enemyRank = BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, enemyBiome);
+        string enemyName = ai.name;
+        string playerName = player.name;
+        string[] order = ArmorBiomeConfig.ActiveOrder;
+        int playerRank = BiomeRules.GetRank(order, playerBiome);
+        int enemyRank = BiomeRules.GetRank(order, enemyBiome);
         int margin = ArmorBiomeConfig.GetMargin();
-        DiagnosticRules.Context context = new DiagnosticRules.Context
-        {
-            EnemyName = ai.name,
-            EnemyBiome = enemyBiome,
-            EnemyRank = enemyRank,
-            PlayerName = player.name,
-            PlayerBiome = playerBiome,
-            PlayerRank = playerRank,
-            Margin = margin,
-            Decision = FearRules.GetDecision(in input),
-            Reason = FearRules.GetReason(in input),
-        };
+        FearRules.Decision decision = FearRules.GetDecision(in input);
+        string reason = FearRules.GetReason(in input);
         IScoringMethod scoringMethod = ScoringConfig.ResolveCurrentMethod();
-        string line = scoringMethod.FormatDiagnostic(ai, self, player, in context);
+        scoringMethod.GetDiagnosticScores(
+            ai,
+            self,
+            player,
+            out float playerScore,
+            out float enemyScore
+        );
         ConditionalWeakTable<Player, DiagnosticState> perPlayer = DiagnosticStates.GetOrCreateValue(
             ai
         );
         DiagnosticState state = perPlayer.GetOrCreateValue(player);
+        // Skip building the log line when every displayed value is unchanged.
         if (
             state.Generation == _diagnosticGeneration
-            && string.Equals(state.Line, line, StringComparison.Ordinal)
+            && ReferenceEquals(state.Method, scoringMethod)
+            && string.Equals(state.EnemyName, enemyName, StringComparison.Ordinal)
+            && string.Equals(state.PlayerName, playerName, StringComparison.Ordinal)
+            && state.Decision == decision
+            && state.Margin == margin
+            && state.PlayerRank == playerRank
+            && state.EnemyRank == enemyRank
+            && state.PlayerScore == playerScore
+            && state.EnemyScore == enemyScore
+            && string.Equals(state.PlayerBiome, playerBiome, StringComparison.Ordinal)
+            && string.Equals(state.EnemyBiome, enemyBiome, StringComparison.Ordinal)
+            && string.Equals(state.Reason, reason, StringComparison.Ordinal)
         )
             return;
+        DiagnosticRules.Context context = new DiagnosticRules.Context
+        {
+            EnemyName = enemyName,
+            EnemyBiome = enemyBiome,
+            EnemyRank = enemyRank,
+            PlayerName = playerName,
+            PlayerBiome = playerBiome,
+            PlayerRank = playerRank,
+            Margin = margin,
+            Decision = decision,
+            Reason = reason,
+        };
+        string line = scoringMethod.FormatDiagnostic(ai, self, player, in context);
         state.Generation = _diagnosticGeneration;
         state.Line = line;
+        state.Method = scoringMethod;
+        state.EnemyName = enemyName;
+        state.PlayerName = playerName;
+        state.PlayerBiome = playerBiome;
+        state.EnemyBiome = enemyBiome;
+        state.PlayerRank = playerRank;
+        state.EnemyRank = enemyRank;
+        state.Margin = margin;
+        state.Decision = decision;
+        state.Reason = reason;
+        state.PlayerScore = playerScore;
+        state.EnemyScore = enemyScore;
         WeakEnemiesIgnoreYou.Log?.LogInfo(line);
     }
 
@@ -195,9 +243,13 @@ internal static class EnemyFear
 
     private static FearRules.Input BuildInput(MonsterAI ai, Character self, Player player)
     {
+        // Read the mod switch and the crown state once so the retaliation
+        // check reuses them instead of calling IsActiveFor again.
+        bool enabled = WeakEnemiesIgnoreYou.Enabled.Value;
+        bool crown = CrownEquipment.IsEquipped(player);
         FearRules.Input input = new FearRules.Input
         {
-            Enabled = WeakEnemiesIgnoreYou.Enabled.Value,
+            Enabled = enabled,
             ExcludeBosses = WeakEnemiesIgnoreYou.ExcludeBosses.Value,
             ExcludeDungeons = WeakEnemiesIgnoreYou.ExcludeDungeons.Value,
             SelfDead = self.IsDead(),
@@ -207,8 +259,8 @@ internal static class EnemyFear
             SelfIsBoss = self.IsBoss(),
             SelfInDungeon = IsInDungeon(self),
             HostileToTarget = BaseAI.IsEnemy(self, player),
-            IsRetaliating = IsRetaliating(ai, player),
-            TargetWearsCrown = CrownEquipment.IsEquipped(player),
+            IsRetaliating = enabled && !crown && IsRetaliatingCore(ai, player),
+            TargetWearsCrown = crown,
         };
         IScoringMethod scoringMethod = ScoringConfig.ResolveCurrentMethod();
         ScoringEvaluation evaluation = scoringMethod.Evaluate(ai, self, player);
@@ -268,6 +320,13 @@ internal static class EnemyFear
     public static bool IsRetaliating(MonsterAI ai, Character attacker)
     {
         if (ai == null || attacker == null || !IsActiveFor(attacker))
+            return false;
+        return IsRetaliatingCore(ai, attacker);
+    }
+
+    private static bool IsRetaliatingCore(MonsterAI ai, Character attacker)
+    {
+        if (ai == null || attacker == null)
             return false;
         if (!Retaliations.TryGetValue(ai, out Retaliation retaliation))
             return false;

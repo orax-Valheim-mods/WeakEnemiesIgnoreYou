@@ -460,25 +460,32 @@ internal static class RetaliationEquivalenceTests
     private static void VerifyLostOrReplacedTarget(AssemblyMetadata game, AssemblyMetadata mod)
     {
         var isRetaliating = mod.DecodeIl(EnemyFearType, "IsRetaliating");
-        int attackerFieldIndex = isRetaliating
+        var isRetaliatingCore = mod.DecodeIl(EnemyFearType, "IsRetaliatingCore");
+        int attackerFieldIndex = isRetaliatingCore
             .ToList()
             .FindIndex(i =>
                 i.OpCode == "ldfld"
                 && i.TargetType == EnemyFearType + "/Retaliation"
                 && i.TargetMember == "Attacker"
             );
-        int getTargetIndex = IndexOfCall(isRetaliating, EnemyFearType, "GetTarget");
+        int getTargetIndex = IndexOfCall(isRetaliatingCore, EnemyFearType, "GetTarget");
         int equalityAfterAttacker = IndexOfCallAfter(
-            isRetaliating,
+            isRetaliatingCore,
             attackerFieldIndex,
             "UnityEngine.Object",
             "op_Equality"
         );
         int equalityAfterGetTarget = IndexOfCallAfter(
-            isRetaliating,
+            isRetaliatingCore,
             getTargetIndex,
             "UnityEngine.Object",
             "op_Equality"
+        );
+        Check.True(
+            "IsRetaliating checks the active state once and delegates to the recorded attacker and current target check",
+            HasCall(isRetaliating, EnemyFearType, "IsActiveFor")
+                && HasCall(isRetaliating, EnemyFearType, "IsRetaliatingCore")
+                && !HasCall(isRetaliating, EnemyFearType, "GetTarget")
         );
         Check.True(
             "IsRetaliating requires both the recorded attacker and the current enemy target to match",
@@ -486,8 +493,8 @@ internal static class RetaliationEquivalenceTests
                 && equalityAfterAttacker > attackerFieldIndex
                 && getTargetIndex > equalityAfterAttacker
                 && equalityAfterGetTarget > getTargetIndex
-                && !HasCall(isRetaliating, EnemyFearType, "EnsureTarget")
-                && !HasCall(isRetaliating, EnemyFearType, "ClearTarget")
+                && !HasCall(isRetaliatingCore, EnemyFearType, "EnsureTarget")
+                && !HasCall(isRetaliatingCore, EnemyFearType, "ClearTarget")
         );
 
         var lostTarget = new FearRules.Input

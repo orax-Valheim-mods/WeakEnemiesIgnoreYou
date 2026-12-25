@@ -43,6 +43,18 @@ internal sealed class ScoreFormulaMethod : IScoringMethod
         );
     }
 
+    public void GetDiagnosticScores(
+        MonsterAI ai,
+        Character self,
+        Player player,
+        out float playerScore,
+        out float enemyScore
+    )
+    {
+        playerScore = GearScore.Get(player);
+        enemyScore = GearScore.Get(self);
+    }
+
     public string FormatLogFields()
     {
         return $"ScoreFormula={ScoreFormulaConfig.Entry?.Value}";

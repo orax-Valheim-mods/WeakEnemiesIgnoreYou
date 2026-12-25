@@ -16,13 +16,16 @@ namespace WeakEnemiesIgnoreYou;
 /// </summary>
 internal static class ArmorBiomeScore
 {
-    private const float IndexRefreshInterval = 5f;
+    // Only the expensive source signature scan (FindObjectsOfTypeAll reflection
+    // and string building) runs at this interval. The cheap source counters
+    // and the cached index are checked on every GetIngredientIndex call.
+    private const float IndexRefreshInterval = 30f;
 
     private static readonly Dictionary<Character, CachedBiome> Cache =
         new Dictionary<Character, CachedBiome>();
 
-    private static readonly ConditionalWeakTable<MonsterAI, string> EnemyCache =
-        new ConditionalWeakTable<MonsterAI, string>();
+    private static readonly ConditionalWeakTable<MonsterAI, EnemyBiomeCache> EnemyCache =
+        new ConditionalWeakTable<MonsterAI, EnemyBiomeCache>();
 
     private static readonly ConditionalWeakTable<Player, ArmorLogState> ArmorLogStates =
         new ConditionalWeakTable<Player, ArmorLogState>();
@@ -57,10 +60,18 @@ internal static class ArmorBiomeScore
         public IngredientBiomeIndex Index;
     }
 
+    private sealed class EnemyBiomeCache
+    {
+        public string Biome;
+        public string[] Order;
+        public int Rank = -1;
+    }
+
     internal sealed class PlayerArmorResult
     {
         public string Biome;
         public ArmorBiomeDiagnosticRules.ArmorPieceEntry[] Pieces;
+        public int Rank = -1;
     }
 
     private sealed class ArmorLogState
@@ -85,16 +96,39 @@ internal static class ArmorBiomeScore
     /// </summary>
     public static int GetPlayerRank(Character character)
     {
-        return BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, GetPlayerBiome(character));
+        if (character is not Player player)
+            return -1;
+        PlayerArmorResult result = GetLoggedPlayerArmorResult(player);
+        return result != null ? result.Rank : -1;
     }
 
     /// <summary>
     /// Returns the rank in ArmorBiomeConfig.ActiveOrder of the origin biome of the enemy,
-    /// or -1 when the origin biome is unknown or not part of the order.
+    /// or -1 when the origin biome is unknown or not part of the order. The rank is
+    /// cached with the origin biome for fixed-spawn enemies and recomputed only
+    /// when the biome order array changes.
     /// </summary>
     public static int GetEnemyRank(MonsterAI ai)
     {
-        return BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, GetEnemyBiome(ai));
+        if (ai == null)
+            return -1;
+        string[] order = ArmorBiomeConfig.ActiveOrder;
+        if (EnemyCache.TryGetValue(ai, out EnemyBiomeCache cached))
+        {
+            if (cached.Order != null && ReferenceEquals(cached.Order, order))
+                return cached.Rank;
+            cached.Order = order;
+            cached.Rank = BiomeRules.GetRank(order, cached.Biome);
+            return cached.Rank;
+        }
+        string biome = GetEnemyBiome(ai);
+        int rank = BiomeRules.GetRank(order, biome);
+        if (EnemyCache.TryGetValue(ai, out cached))
+        {
+            cached.Order = order;
+            cached.Rank = rank;
+        }
+        return rank;
     }
 
     /// <summary>
@@ -108,13 +142,13 @@ internal static class ArmorBiomeScore
     {
         if (ai == null)
             return null;
-        if (EnemyCache.TryGetValue(ai, out string cached))
-            return cached;
+        if (EnemyCache.TryGetValue(ai, out EnemyBiomeCache cached))
+            return cached.Biome;
         string biome = EnemyFear.GetOriginBiome(ai);
         if (string.Equals(biome, EnemyFear.UnknownBiome, StringComparison.Ordinal))
             return biome;
         if (EnemyFear.HasFixedSpawnPoint(ai))
-            EnemyCache.Add(ai, biome);
+            EnemyCache.Add(ai, new EnemyBiomeCache { Biome = biome });
         return biome;
     }
 
@@ -127,9 +161,20 @@ internal static class ArmorBiomeScore
     {
         if (character is not Player player)
             return null;
+        PlayerArmorResult result = GetLoggedPlayerArmorResult(player);
+        return result != null ? result.Biome : null;
+    }
+
+    /// <summary>
+    /// Returns the cached armor result of the player and triggers the
+    /// optional armor detail log. Shared by the biome and rank getters so
+    /// both read the result and the log state the same way.
+    /// </summary>
+    private static PlayerArmorResult GetLoggedPlayerArmorResult(Player player)
+    {
         PlayerArmorResult result = GetPlayerArmorResult(player);
         LogArmorDetailsIfEnabled(player, result);
-        return result != null ? result.Biome : null;
+        return result;
     }
 
     /// <summary>
@@ -685,13 +730,19 @@ internal static class ArmorBiomeScore
 
     private static PlayerArmorResult BuildArmorResult(List<ArmorBiomeEquippedItem> equipped)
     {
+        string[] order = ArmorBiomeConfig.ActiveOrder;
         ArmorBiomeDiagnosticRules.ArmorPieceEntry[] pieces = ArmorBiomeRules.BuildArmorPieces(
             equipped,
             GetIngredientIndex(),
-            ArmorBiomeConfig.ActiveOrder,
+            order,
             out string biome
         );
-        return new PlayerArmorResult { Biome = biome, Pieces = pieces };
+        return new PlayerArmorResult
+        {
+            Biome = biome,
+            Pieces = pieces,
+            Rank = BiomeRules.GetRank(order, biome),
+        };
     }
 
     private static IngredientBiomeIndex GetIngredientIndex()

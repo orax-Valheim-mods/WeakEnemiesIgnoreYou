@@ -233,6 +233,14 @@ internal static class ProfileVerificationTests
             HasCall(awakeIl, "WeakEnemiesIgnoreYou.EnemyFear", "Initialize")
         );
         Check.True(
+            "Awake initializes the FindEnemy BaseAI.m_character field ref before patching",
+            HasCall(
+                awakeIl,
+                "WeakEnemiesIgnoreYou.Patches/BaseAI_FindEnemy_SkipFearedPlayers",
+                "Initialize"
+            )
+        );
+        Check.True(
             "Awake logs the loaded message",
             HasCall(awakeIl, "BepInEx.Logging.ManualLogSource", "LogInfo")
         );
@@ -934,11 +942,17 @@ internal static class ProfileVerificationTests
                 CatalogType,
                 "GetBiomeManagerCustomBiomeNames"
             );
+            var catalogDisplayNameIl = mod.DecodeIl(CatalogType, "GetBiomeManagerDisplayName");
+            var catalogDataFieldIl = mod.DecodeIl(CatalogType, "GetBiomeDataField");
             Check.True(
-                "BiomeCatalog reads the BiomeManager shared custom biome list",
+                "BiomeCatalog reads the BiomeManager shared custom biome list through the cached BiomeData field",
                 HasCall(catalogManagerNamesIl, "System.AppDomain", "GetData")
                     && catalogManagerNamesIl.Any(i => i.StringValue == "BiomeManager_List_v3")
-                    && catalogManagerNamesIl.Any(i => i.StringValue == "BiomeData")
+                    && HasCall(catalogManagerNamesIl, CatalogType, "GetBiomeDataField")
+                    && HasCall(catalogDisplayNameIl, CatalogType, "GetBiomeDataField")
+                    && catalogDataFieldIl.Any(i => i.StringValue == "BiomeData")
+                    && HasCall(catalogDataFieldIl, "System.Type", "GetField")
+                    && HasCall(catalogDataFieldIl, CatalogType, "GetBiomeManagerType")
             );
             var catalogCustomNameIl = mod.DecodeIl(CatalogType, "GetCustomBiomeName");
             Check.True(

@@ -44,6 +44,18 @@ internal sealed class ArmorBiomeMethod : IScoringMethod
         return ArmorBiomeDiagnosticRules.Format(in context);
     }
 
+    public void GetDiagnosticScores(
+        MonsterAI ai,
+        Character self,
+        Player player,
+        out float playerScore,
+        out float enemyScore
+    )
+    {
+        playerScore = 0f;
+        enemyScore = 0f;
+    }
+
     public string FormatLogFields()
     {
         string order = string.Join(", ", ArmorBiomeConfig.ActiveOrder ?? Array.Empty<string>());

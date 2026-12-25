@@ -174,9 +174,13 @@ internal static class DiagnosticVerificationTests
         );
         var getEnemyRank = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyRank");
         Check.True(
-            "ArmorBiomeScore.GetEnemyRank reuses GetEnemyBiome",
+            "ArmorBiomeScore.GetEnemyRank caches the enemy rank with the BiomeOrder reference and reuses GetEnemyBiome",
             HasCall(getEnemyRank, ArmorBiomeScoreType, "GetEnemyBiome")
                 && HasCall(getEnemyRank, BiomeRulesType, "GetRank")
+                && HasCall(getEnemyRank, ArmorBiomeConfigType, "get_ActiveOrder")
+                && HasField(getEnemyRank, ArmorBiomeScoreType, "EnemyCache")
+                && HasField(getEnemyRank, ArmorBiomeScoreType + "/EnemyBiomeCache", "Rank")
+                && HasField(getEnemyRank, ArmorBiomeScoreType + "/EnemyBiomeCache", "Order")
         );
         var getEnemyBiome = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyBiome");
         Check.True(
@@ -189,9 +193,10 @@ internal static class DiagnosticVerificationTests
         );
         var getPlayerRank = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerRank");
         Check.True(
-            "ArmorBiomeScore.GetPlayerRank reuses GetPlayerBiome",
-            HasCall(getPlayerRank, ArmorBiomeScoreType, "GetPlayerBiome")
-                && HasCall(getPlayerRank, BiomeRulesType, "GetRank")
+            "ArmorBiomeScore.GetPlayerRank reuses the rank stored in the cached armor result",
+            HasCall(getPlayerRank, ArmorBiomeScoreType, "GetLoggedPlayerArmorResult")
+                && HasField(getPlayerRank, ArmorBiomeScoreType + "/PlayerArmorResult", "Rank")
+                && !HasCall(getPlayerRank, BiomeRulesType, "GetRank")
         );
 
         var isFeared = mod.DecodeIl(EnemyFearType, "IsFeared");
@@ -224,6 +229,7 @@ internal static class DiagnosticVerificationTests
                 && HasCall(log, ArmorBiomeConfigType, "GetMargin")
                 && HasCall(log, ArmorBiomeConfigType, "get_ActiveOrder")
                 && HasCall(log, ScoringConfigType, "ResolveCurrentMethod")
+                && HasCall(log, ScoringMethodType, "GetDiagnosticScores")
                 && HasCall(log, ScoringMethodType, "FormatDiagnostic")
                 && !HasCall(log, DiagnosticRulesType, "Format")
         );
@@ -239,10 +245,22 @@ internal static class DiagnosticVerificationTests
                 )
         );
         Check.True(
-            "diagnostic logging keeps one line per enemy/player state and skips repeated identical lines",
+            "diagnostic logging caches every displayed value and formats a line only when the state changes",
             HasField(log, EnemyFearType, "DiagnosticStates")
                 && HasField(log, EnemyFearType + "/DiagnosticState", "Line")
                 && HasField(log, EnemyFearType + "/DiagnosticState", "Generation")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Method")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "EnemyName")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "PlayerName")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "PlayerBiome")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "EnemyBiome")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "PlayerRank")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "EnemyRank")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Margin")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Decision")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "Reason")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "PlayerScore")
+                && HasField(log, EnemyFearType + "/DiagnosticState", "EnemyScore")
                 && log.Any(i => i.OpCode == "callvirt" && i.TargetMember == "GetOrCreateValue")
                 && HasCall(log, "System.String", "Equals")
         );
@@ -258,10 +276,20 @@ internal static class DiagnosticVerificationTests
             )
         );
         var getPlayerBiome = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerBiome");
+        var getLoggedPlayerArmorResult = mod.DecodeIl(
+            ArmorBiomeScoreType,
+            "GetLoggedPlayerArmorResult"
+        );
         Check.True(
-            "ArmorBiomeScore.GetPlayerBiome caches the detailed result and logs armor details when enabled",
-            HasCall(getPlayerBiome, ArmorBiomeScoreType, "GetPlayerArmorResult")
-                && HasCall(getPlayerBiome, ArmorBiomeScoreType, "LogArmorDetailsIfEnabled")
+            "ArmorBiomeScore caches the detailed result and logs armor details through one helper used by biome and rank",
+            HasCall(getPlayerBiome, ArmorBiomeScoreType, "GetLoggedPlayerArmorResult")
+                && HasCall(getPlayerRank, ArmorBiomeScoreType, "GetLoggedPlayerArmorResult")
+                && HasCall(getLoggedPlayerArmorResult, ArmorBiomeScoreType, "GetPlayerArmorResult")
+                && HasCall(
+                    getLoggedPlayerArmorResult,
+                    ArmorBiomeScoreType,
+                    "LogArmorDetailsIfEnabled"
+                )
         );
         var getPlayerArmorResult = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerArmorResult");
         Check.True(

@@ -35,6 +35,10 @@ internal static class PatchVerificationTests
         MethodData findEnemy = RequireMethod(game, "BaseAI", "FindEnemy", 0);
         Check.Equal("BaseAI.FindEnemy returns Character", "Character", findEnemy.ReturnType);
         Check.True(
+            "BaseAI.m_character field exists",
+            game.GetType("BaseAI").Fields.Any(f => f.Name == "m_character")
+        );
+        Check.True(
             "BaseAI.FindEnemy is protected instance",
             IsAccess(findEnemy, MethodAttributes.Family)
                 && (findEnemy.Attributes & MethodAttributes.Static) == 0
@@ -870,6 +874,27 @@ internal static class PatchVerificationTests
             HasField(findPrefix, PluginType, "Enabled")
                 && HasCall(findPrefix, EnemyFearType, "HasUncrownedPlayer")
         );
+        var findPrefixCctor = mod.DecodeIl(FindEnemyPatch, ".cctor");
+        var findPrefixInitialize = mod.DecodeIl(FindEnemyPatch, "Initialize");
+        Check.True(
+            "FindEnemy prefix reads the cached BaseAI.m_character field ref, initializes it at load and keeps GetComponent only as a null fallback",
+            findPrefixCctor.Any(i =>
+                i.TargetType == "HarmonyLib.AccessTools" && i.TargetMember == "FieldRefAccess"
+            )
+                && findPrefixCctor.Any(i => i.StringValue == "m_character")
+                && HasField(findPrefixInitialize, FindEnemyPatch, "CharacterRef")
+                && HasCall(findPrefixInitialize, "System.InvalidOperationException", ".ctor")
+                && mod.GetType(FindEnemyPatch)
+                    .Methods.Any(m =>
+                        m.Name == "Initialize" && (m.Attributes & MethodAttributes.Static) != 0
+                    )
+                && findPrefix.Any(i =>
+                    i.OpCode == "ldsfld"
+                    && i.TargetType == FindEnemyPatch
+                    && i.TargetMember == "CharacterRef"
+                )
+                && HasCall(findPrefix, "UnityEngine.Component", "GetComponent")
+        );
         Check.True(
             "FindEnemy prefix delegates to the filtered FindEnemy",
             HasCall(findPrefix, FindEnemyPatch, "FindEnemy")
@@ -1025,8 +1050,21 @@ internal static class PatchVerificationTests
                 && !HasField(isInDungeon, "Location", "m_generator")
         );
         Check.True(
+            "BuildInput reads Enabled and the crown state once and reuses them for the retaliation check",
+            buildInput.Count(i =>
+                i.OpCode == "ldsfld" && i.TargetType == PluginType && i.TargetMember == "Enabled"
+            ) == 1
+                && buildInput.Count(i =>
+                    (i.OpCode == "call" || i.OpCode == "callvirt")
+                    && i.TargetType == CrownEquipmentType
+                    && i.TargetMember == "IsEquipped"
+                ) == 1
+                && !HasCall(buildInput, EnemyFearType, "IsRetaliating")
+                && !HasCall(buildInput, EnemyFearType, "IsActiveFor")
+        );
+        Check.True(
             "BuildInput reads retaliation state and the selected scoring method evaluation",
-            HasCall(buildInput, EnemyFearType, "IsRetaliating")
+            HasCall(buildInput, EnemyFearType, "IsRetaliatingCore")
                 && HasCall(buildInput, ScoringConfigType, "ResolveCurrentMethod")
                 && HasCall(buildInput, ScoringMethodType, "Evaluate")
                 && HasField(buildInput, FearRulesType + "/Input", "PlayerStronger")
@@ -1127,13 +1165,15 @@ internal static class PatchVerificationTests
                 && HasCall(ensureTarget, "System.Reflection.MethodBase", "Invoke")
         );
         var isRetaliating = mod.DecodeIl(EnemyFearType, "IsRetaliating");
+        var isRetaliatingCore = mod.DecodeIl(EnemyFearType, "IsRetaliatingCore");
         Check.True(
-            "IsRetaliating requires an active attacker, the recorded attacker and the current enemy target",
+            "IsRetaliating requires an active attacker, then the core check requires the recorded attacker and the current enemy target",
             HasCall(isRetaliating, EnemyFearType, "IsActiveFor")
-                && HasField(isRetaliating, EnemyFearType + "/Retaliation", "Attacker")
-                && HasCall(isRetaliating, EnemyFearType, "GetTarget")
-                && !HasField(isRetaliating, EnemyFearType + "/Retaliation", "Time")
-                && !HasCall(isRetaliating, FearRulesType, "IsWithinRetaliationWindow")
+                && HasCall(isRetaliating, EnemyFearType, "IsRetaliatingCore")
+                && HasField(isRetaliatingCore, EnemyFearType + "/Retaliation", "Attacker")
+                && HasCall(isRetaliatingCore, EnemyFearType, "GetTarget")
+                && !HasField(isRetaliatingCore, EnemyFearType + "/Retaliation", "Time")
+                && !HasCall(isRetaliatingCore, FearRulesType, "IsWithinRetaliationWindow")
         );
         var recordRetaliation = mod.DecodeIl(EnemyFearType, "RecordRetaliation");
         Check.True(
@@ -1241,11 +1281,13 @@ internal static class PatchVerificationTests
         var accumulateArmor = mod.DecodeIl(GearScoreType, "AccumulateArmor");
         var accumulateWeapon = mod.DecodeIl(GearScoreType, "AccumulateWeapon");
         Check.True(
-            "GearScore.CollectInputs reads equipped player armor, equipped or hotbar weapons, all carried enemy items, enemy weapon and level",
+            "GearScore.CollectInputs reads the internal inventory item list once for equipped player armor, equipped or hotbar weapons, all carried enemy items, enemy weapon and level",
             HasCall(collectInputs, "Humanoid", "GetInventory")
-                && HasCall(collectInputs, "Inventory", "GetEquippedItems")
-                && HasCall(collectInputs, "Inventory", "GetHotbar")
                 && HasCall(collectInputs, "Inventory", "GetAllItems")
+                && !HasCall(collectInputs, "Inventory", "GetEquippedItems")
+                && !HasCall(collectInputs, "Inventory", "GetHotbar")
+                && HasField(collectInputs, "ItemDrop/ItemData", "m_equipped")
+                && collectInputs.Any(i => i.TargetMember == "m_gridPos")
                 && HasCall(collectInputs, "Humanoid", "GetCurrentWeapon")
                 && HasCall(collectInputs, "Character", "GetLevel")
                 && HasCall(collectInputs, "Character", "GetMaxHealth")
@@ -1351,6 +1393,15 @@ internal static class PatchVerificationTests
                     formulaEvaluateNumber.Any(i => i.StringValue == name)
                 )
         );
+        Check.True(
+            "FormulaRules.Formula.EvaluateNumber reads the default formula arithmetic fast path and the NCalc expression field",
+            HasField(formulaEvaluateNumber, FormulaRulesType + "/Formula", "_fastPath")
+                && HasField(formulaEvaluateNumber, FormulaRulesType + "/Formula", "_expression")
+        );
+        Check.True(
+            "FormulaRules.Compile compares the normalized formula with the role default to select the fast path",
+            HasCall(formulaCompile, "System.String", "Equals")
+        );
         TypeData formulaType = mod.GetType(FormulaRulesType + "/Formula");
         Check.True(
             "FormulaRules.Formula stores NCalc types only inside method bodies for Script Engine type scanning",
@@ -1425,12 +1476,14 @@ internal static class PatchVerificationTests
             );
             var buildResult = mod.DecodeIl(ArmorBiomeScoreType, "BuildArmorResult");
             Check.True(
-                "ArmorBiomeScore.BuildArmorResult delegates to pure armor piece resolution with the dynamic index",
+                "ArmorBiomeScore.BuildArmorResult delegates to pure armor piece resolution with the dynamic index and stores the biome rank",
                 HasCall(buildResult, ArmorBiomeScoreType, "GetIngredientIndex")
                     && HasCall(buildResult, ArmorBiomeConfigType, "get_ActiveOrder")
                     && HasCall(buildResult, ArmorBiomeRulesType, "BuildArmorPieces")
+                    && HasCall(buildResult, "WeakEnemiesIgnoreYou.BiomeRules", "GetRank")
                     && HasField(buildResult, ArmorBiomeScoreType + "/PlayerArmorResult", "Biome")
                     && HasField(buildResult, ArmorBiomeScoreType + "/PlayerArmorResult", "Pieces")
+                    && HasField(buildResult, ArmorBiomeScoreType + "/PlayerArmorResult", "Rank")
             );
             var getIndex = mod.DecodeIl(ArmorBiomeScoreType, "GetIngredientIndex");
             Check.True(
@@ -1587,16 +1640,19 @@ internal static class PatchVerificationTests
             );
             var enemyRank = mod.DecodeIl(ArmorBiomeScoreType, "GetEnemyRank");
             Check.True(
-                "ArmorBiomeScore.GetEnemyRank uses the enemy origin biome and BiomeRules.GetRank",
+                "ArmorBiomeScore.GetEnemyRank caches the rank with the BiomeOrder reference and uses BiomeRules.GetRank",
                 HasCall(enemyRank, ArmorBiomeScoreType, "GetEnemyBiome")
                     && HasCall(enemyRank, "WeakEnemiesIgnoreYou.BiomeRules", "GetRank")
                     && HasCall(enemyRank, ArmorBiomeConfigType, "get_ActiveOrder")
+                    && HasField(enemyRank, ArmorBiomeScoreType, "EnemyCache")
+                    && HasField(enemyRank, ArmorBiomeScoreType + "/EnemyBiomeCache", "Rank")
             );
             var getPlayerRank = mod.DecodeIl(ArmorBiomeScoreType, "GetPlayerRank");
             Check.True(
-                "ArmorBiomeScore.GetPlayerRank ranks the player armor biome in ActiveBiomeOrder",
-                HasCall(getPlayerRank, "WeakEnemiesIgnoreYou.BiomeRules", "GetRank")
-                    && HasCall(getPlayerRank, ArmorBiomeConfigType, "get_ActiveOrder")
+                "ArmorBiomeScore.GetPlayerRank reuses the rank stored in the cached armor result",
+                HasCall(getPlayerRank, ArmorBiomeScoreType, "GetLoggedPlayerArmorResult")
+                    && HasField(getPlayerRank, ArmorBiomeScoreType + "/PlayerArmorResult", "Rank")
+                    && !HasCall(getPlayerRank, "WeakEnemiesIgnoreYou.BiomeRules", "GetRank")
             );
         }
         var armorBiomeRuleType = mod.GetType(ArmorBiomeRulesType);

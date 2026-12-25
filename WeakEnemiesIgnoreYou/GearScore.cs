@@ -219,36 +219,48 @@ internal static class GearScore
         if (character is Humanoid humanoid)
         {
             Inventory inventory = humanoid.GetInventory();
-            if (inventory != null)
+            List<ItemDrop.ItemData> items = inventory != null ? inventory.GetAllItems() : null;
+            if (items != null)
             {
                 if (character is Player)
                 {
                     // Players count armor from equipped pieces and weapon damage
                     // from the equipped weapon; when no weapon is equipped, the
-                    // best weapon in the hotbar (slots 1 to 8) counts instead.
+                    // best weapon in the hotbar (inventory grid row 0) counts
+                    // instead. The internal item list is read directly so no
+                    // temporary list or LINQ pipeline is allocated.
                     bool hasEquippedWeapon = false;
-                    foreach (ItemDrop.ItemData item in inventory.GetEquippedItems())
+                    float hotbarWeapon = 0f;
+                    for (int i = 0; i < items.Count; i++)
                     {
-                        AccumulateArmor(item, ref armor);
-                        if (IsWeapon(item))
+                        ItemDrop.ItemData item = items[i];
+                        if (item == null)
+                            continue;
+                        if (item.m_equipped)
                         {
-                            AccumulateWeapon(item, ref weapon);
-                            hasEquippedWeapon = true;
+                            AccumulateArmor(item, ref armor);
+                            if (IsWeapon(item))
+                            {
+                                AccumulateWeapon(item, ref weapon);
+                                hasEquippedWeapon = true;
+                            }
+                        }
+                        else if (item.m_gridPos.y == 0)
+                        {
+                            AccumulateWeapon(item, ref hotbarWeapon);
                         }
                     }
                     if (!hasEquippedWeapon)
-                    {
-                        foreach (ItemDrop.ItemData item in inventory.GetHotbar())
-                            AccumulateWeapon(item, ref weapon);
-                    }
+                        weapon = hotbarWeapon;
                 }
                 else
                 {
                     // Enemies count their whole carried loadout because the AI
                     // equips weapons and armor from its inventory during combat,
                     // which must not change its score.
-                    foreach (ItemDrop.ItemData item in inventory.GetAllItems())
+                    for (int i = 0; i < items.Count; i++)
                     {
+                        ItemDrop.ItemData item = items[i];
                         AccumulateArmor(item, ref armor);
                         AccumulateWeapon(item, ref weapon);
                     }

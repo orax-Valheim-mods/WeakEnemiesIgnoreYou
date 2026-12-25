@@ -31,6 +31,13 @@ internal interface IScoringMethod
         Player player,
         in DiagnosticRules.Context context
     );
+    void GetDiagnosticScores(
+        MonsterAI ai,
+        Character self,
+        Player player,
+        out float playerScore,
+        out float enemyScore
+    );
     string FormatLogFields();
 }
 

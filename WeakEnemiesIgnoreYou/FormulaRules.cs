@@ -94,13 +94,21 @@ internal static class FormulaRules
     /// </summary>
     public sealed class Formula
     {
+        internal const int NoFastPath = 0;
+        internal const int DefaultPlayerFastPath = 1;
+        internal const int DefaultEnemyFastPath = 2;
+
         private readonly object _sync = new object();
         private readonly object _expression;
+        private readonly int _fastPath;
 
-        internal Formula(object expression)
+        internal Formula(object expression, int fastPath)
         {
             _expression = expression;
+            _fastPath = fastPath;
         }
+
+        internal bool UsesFastPath => _fastPath != NoFastPath;
 
         internal string LastError { get; private set; }
 
@@ -132,6 +140,34 @@ internal static class FormulaRules
             out bool numeric
         )
         {
+            if (_fastPath != NoFastPath)
+            {
+                // Arithmetic shortcut for the default formulas: same clamping,
+                // double precision and non-finite rules as the NCalc path,
+                // without parameter boxing or expression evaluation.
+                numeric = true;
+                LastError = null;
+                double value;
+                if (_fastPath == DefaultEnemyFastPath)
+                {
+                    value = ((double)Math.Max(0f, armor) + (double)Math.Max(0f, health)) * 7d;
+                }
+                else
+                {
+                    value =
+                        (double)Math.Max(0f, armor)
+                        + (double)Math.Max(0f, weaponDamage)
+                        + (double)Math.Max(0f, health)
+                        + (double)Math.Max(0f, stamina)
+                        + (double)Math.Max(0f, eitr);
+                }
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                    return float.NaN;
+                float fastScore = (float)value;
+                if (float.IsNaN(fastScore) || float.IsInfinity(fastScore))
+                    return float.NaN;
+                return Math.Max(0f, fastScore);
+            }
             lock (_sync)
             {
                 numeric = false;
@@ -238,7 +274,21 @@ internal static class FormulaRules
             }
         }
 
-        Formula compiled = new Formula(expression);
+        bool isDefaultFormula = string.Equals(
+            normalized,
+            role.DefaultText,
+            StringComparison.Ordinal
+        );
+        Formula compiled = new Formula(
+            expression,
+            isDefaultFormula
+                ? (
+                    kind == FormulaKind.Enemy
+                        ? Formula.DefaultEnemyFastPath
+                        : Formula.DefaultPlayerFastPath
+                )
+                : Formula.NoFastPath
+        );
         // Non-zero sample values keep divisions by stat placeholders valid at compile time.
         float sample = compiled.EvaluateNumber(
             SampleArmor,

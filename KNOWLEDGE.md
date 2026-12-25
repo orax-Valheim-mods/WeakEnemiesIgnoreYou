@@ -56,7 +56,11 @@ the Gale `dev` profile.
   - `Patches.BaseAI_FindEnemy_SkipFearedPlayers.Prefix`: reads `Enabled` and returns vanilla
     behavior when `EnemyFear.HasUncrownedPlayer()` is false (every loaded player wears the Crown,
     local or remote). The filtered `FindEnemy` still calls `EnemyFear.IsFeared`, which routes to
-    `FearRules.Input.TargetWearsCrown`.
+    `FearRules.Input.TargetWearsCrown`. The prefix reads the enemy `Character` through the cached
+    `AccessTools.FieldRefAccess<BaseAI, Character>("m_character")` (`CharacterRef`) and calls
+    `GetComponent<Character>()` only when that field is null. The nested patch type exposes
+    `Initialize()`, called by `Awake` before `PatchAll()`, so the field ref is built at plugin load
+    and a missing field fails visibly at startup.
   - `Patches.MonsterAI_UpdateTarget_DropFearedTarget.Prefix`: reads `Enabled`, then returns when
     `EnemyFear.IsActiveFor(target)` is false, so a crowned target is never dropped or calmed by the
     mod.
@@ -183,7 +187,9 @@ the Gale `dev` profile.
   `List<CustomBiome>`) and fills `BiomeManager.BiomeManager.BiomeData` (a
   `Dictionary<Heightmap.Biome, CustomBiome>`) in `Build()` during `WorldGenerator.VersionSetup`.
   `GetBiomeManagerCustomBiomeNames` reads the shared list and every loaded
-  `BiomeManager.BiomeManager.BiomeData` by reflection; `GetCustomBiomeName` reads the instance field
+  `BiomeManager.BiomeManager.BiomeData` by reflection through `GetBiomeDataField()`, which
+  resolves and caches the static `BiomeData` `FieldInfo` once per manager type (the display-name
+  lookup uses the same cached field); `GetCustomBiomeName` reads the instance field
   `DisplayName` (for example `Jungle`) and falls back to `Id` (`sagaland`).
   `GetBiomeName(Heightmap.Biome)` checks `BiomeData` for a custom display name first, then calls
   `Enum.GetName` so Expand World Data names appear in logs, and falls back to `biome.ToString()`
@@ -222,7 +228,8 @@ the Gale `dev` profile.
   `BiomeOrder.Value` with the live names, updates `AcceptedBiomes`, keeps the effective order in
   `ArmorBiomeConfig.ActiveOrder` and stores the catalog signature. `Update` calls
   `ArmorBiomeConfig.ReloadBiomeOrder` after `Config.Reload()` and polls
-  `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged` every 5 seconds (`Time.unscaledTime`); when
+  `ArmorBiomeConfig.RefreshBiomeOrderIfCatalogChanged` every 15 seconds (`BiomeRefreshInterval`,
+  `Time.unscaledTime`); when
   the catalog signature changes, it re-applies `BiomeOrder` and logs
   `Biome list changed. BiomeOrder=<order>` if the effective order changed. An invalid value logs
   `Invalid BiomeOrder: <error> Falling back to the default order.` and falls back to the default
@@ -325,7 +332,9 @@ the Gale `dev` profile.
   `ZoneSystem` instance changes, when recipe, prefab or vegetation counts change, or when the
   content of conversions, spawners, plants or beehives changes. `GetIndexSourceSignature` scans
   those sources once, builds one signature string from their fields and passes the same arrays to
-  `BuildIngredientIndex` only when a rebuild is needed. `BuildIngredientIndex` reads
+  `BuildIngredientIndex` only when a rebuild is needed. The expensive scan runs at most once per
+  `IndexRefreshInterval` (30 s); the cheap instance and count checks still run on every
+  `GetIngredientIndex` call, and a changed instance or count rebuilds immediately. `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
   `Fermenter` and `CookingStation` (`Resources.FindObjectsOfTypeAll`), enabled
   `ZoneSystem.m_vegetation` prefabs, `SpawnSystemList.m_spawners` (skipping disabled spawners and
@@ -361,14 +370,17 @@ the Gale `dev` profile.
   Crown of Valheim equip or unequip changes the active mod state immediately, and calls
   `ArmorBiomeScore.RequestLocalArmorRefresh()` to clear cached armor results and mark the armor
   message and the armor log for one refresh on the next `Update`.
-- The enemy origin biome string is cached once per `MonsterAI` in `EnemyCache`
-  (`ConditionalWeakTable<MonsterAI, string>`) with no time limit, because the replicated
-  ZDO `spawnpoint` key and its biome are fixed for the enemy lifetime and the entry disappears with
-  the enemy object. `GetEnemyBiome` calls `EnemyFear.GetOriginBiome(ai)`; it does not cache
-  `Unknown` biomes (`EnemyFear.UnknownBiome`) and does not cache the result when
-  `EnemyFear.HasFixedSpawnPoint(ai)` is false (the ZDO has no stored spawn point and the lookup
-  falls back to the moving current position). `EnemyFear.HasFixedSpawnPoint` checks the ZDO
-  `spawnpoint` key with `ZDO.GetVec3(hash, out value)`.
+- The enemy origin biome and its biome-order rank are cached once per `MonsterAI` in `EnemyCache`
+  (`ConditionalWeakTable<MonsterAI, EnemyBiomeCache>`, with `Biome`, `Order` and `Rank`) with no
+  time limit, because the replicated ZDO `spawnpoint` key and its biome are fixed for the enemy
+  lifetime and the entry disappears with the enemy object. `GetEnemyBiome` calls
+  `EnemyFear.GetOriginBiome(ai)`; it does not cache `Unknown` biomes (`EnemyFear.UnknownBiome`) and
+  does not cache the result when `EnemyFear.HasFixedSpawnPoint(ai)` is false (the ZDO has no stored
+  spawn point and the lookup falls back to the moving current position).
+  `EnemyFear.HasFixedSpawnPoint` checks the ZDO `spawnpoint` key with `ZDO.GetVec3(hash, out value)`.
+  `GetEnemyRank` returns the cached rank while the `ActiveOrder` array reference stored in `Order`
+  is unchanged; a new order array (a changed `BiomeOrder`; equal parsed orders keep the old array)
+  recomputes `BiomeRules.GetRank(order, biome)` once and stores it with the new reference.
 - A mod that writes `ItemDrop.ItemData.m_equipped` directly instead of calling
   `Humanoid.EquipItem`/`UnequipItem` bypasses `NotifyLocalArmorChanged`: the armor message and log
   stay unchanged until the next event (armor change, config reload or setting change, local player
@@ -379,12 +391,16 @@ the Gale `dev` profile.
   `CrownEquipment` cache refreshes on its own after the same delay.
 - `GetPlayerBiome` (Character) returns its biome and triggers the optional armor detail log, and
   `GetEnemyBiome(MonsterAI)` is public so the diagnostic log can show the same cached names.
-  `GetPlayerRank` and `GetEnemyRank` delegate to those biome getters and return
-  `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, so changing `BiomeOrder` or the
-  equipped armor takes effect after at most `ScoringCacheDuration` seconds (default 1 s); equipped
-  armor changes are detected immediately for the message and the log through
-  `_localArmorVersion`, and `RequestLocalArmorRefresh` clears cached armor results on armor,
-  config, player-spawn and biome-order events so new settings apply on the refresh.
+  `BuildArmorResult` stores the biome rank (`BiomeRules.GetRank(order, biome)`) in
+  `PlayerArmorResult.Rank`; `GetPlayerBiome` and `GetPlayerRank` share
+  `GetLoggedPlayerArmorResult(player)` (cached `GetPlayerArmorResult` plus
+  `LogArmorDetailsIfEnabled(player, result)`), and `GetPlayerRank` returns `result.Rank` (-1 for
+  non-players or empty results) without re-running `GetRank`. `GetEnemyRank` reuses the cached `EnemyBiomeCache.Rank`
+  when the `ActiveOrder` reference is unchanged. Changing `BiomeOrder` or the equipped armor
+  therefore takes effect after at most `ScoringCacheDuration` seconds (default 1 s); equipped armor
+  changes are detected immediately for the message and the log through `_localArmorVersion`, and
+  `RequestLocalArmorRefresh` clears cached armor results on armor, config, player-spawn and
+  biome-order events so new settings apply on the refresh.
 - `FearRules.Input` is method-agnostic: the adapters fill `PlayerStronger` and
   `ScoringFailureReason`; `FearRules.ShouldFear` keeps the shared gates (enabled, living non-tamed
   non-boss hostile player target, player not wearing `HelmetCrownofValheim`) and returns
@@ -524,8 +540,8 @@ the Gale `dev` profile.
   the pending refresh in `Plugin.Update` only after `ArmorBiomeScore.RequestLocalArmorRefresh()`
   marked an event: an armor equip or unequip (`NotifyLocalArmorChanged`), a config reload or
   setting change (`Config.ConfigReloaded`, `Config.SettingChanged` and the reload block in
-  `Update`), a local player spawn (`Player.SetLocalPlayer` postfix), a biome order change after the
-  5 s biome catalog poll or plugin startup (`Awake`). `Update` only reads
+  `Update`),   a local player spawn (`Player.SetLocalPlayer` postfix), a biome order change after the
+  15 s biome catalog poll or plugin startup (`Awake`). `Update` only reads
   `ConsumeLocalArmorRefresh()` each frame and does not check activation or settings while it is
   false. It returns unless the character is the local player, resets and returns when
   `IsChangeMessageActive(player)` is false, requests the pending refresh again and returns when
@@ -577,8 +593,10 @@ the Gale `dev` profile.
   the method-agnostic `DiagnosticRules.Context` with both biome names and ranks computed with
   `BiomeRules.GetRank(ArmorBiomeConfig.ActiveOrder, biome)`, the margin from
   `ArmorBiomeConfig.GetMargin()`, `FearRules.GetDecision` and `FearRules.GetReason`, then asks
-  `ScoringConfig.ResolveCurrentMethod()` for `FormatDiagnostic`. The ranks and margin are always
-  filled the same way so the line shows where the player armor and enemy origin sit in the order.
+  `ScoringConfig.ResolveCurrentMethod()` for `GetDiagnosticScores` (ScoreFormula player and enemy
+  scores; 0 for ArmorBiome) and formats a line only when the cached state changed. The ranks and
+  margin are always filled the same way so the line shows where the player armor and enemy origin
+  sit in the order.
 - `DiagnosticRules` holds the shared `Prefix` and formatting helpers (`FormatDecision`,
   `FormatEnemyBiome`, `FormatPlayerBiome`, `FormatReason`, `FormatScore`) plus `Context`.
   `ScoreFormulaDiagnosticRules.Format(in Context, playerScore, enemyScore)` and
@@ -590,12 +608,16 @@ the Gale `dev` profile.
 - `EnemyFear.IsFeared` calls `BuildInput`, then
   `LogDiagnosticIfEnabled(ai, self, player, in input)`, then `FearRules.IsFeared`; the diagnostic
   helper returns at once when `DiagnosticConfig.DetailedLogs` is false/absent, only calls the biome
-  getters, rank lookup, `FearRules.GetDecision/GetReason`, `IScoringMethod.FormatDiagnostic` and
-  `Log.LogInfo`, and never calls `EnsureTarget`, `ClearTarget`, `CalmDown` or sets targeting fields.
-  It keeps a per-`(MonsterAI, Player)` cached `Line` and `Generation` in a nested
-  `ConditionalWeakTable`; a line is written only when its text differs from the last line for that
-  pair. Enabling the option increments a generation so the current state is logged again after a
-  disable/enable cycle.
+  getters, rank lookup, `FearRules.GetDecision/GetReason`, `IScoringMethod.GetDiagnosticScores`,
+  `IScoringMethod.FormatDiagnostic` and `Log.LogInfo`, and never calls `EnsureTarget`,
+  `ClearTarget`, `CalmDown` or sets targeting fields. It keeps a per-`(MonsterAI, Player)` cached
+  `Generation`, `Line` and snapshot of every displayed value (`Method`, `EnemyName`, `PlayerName`,
+  `PlayerBiome`, `EnemyBiome`, `PlayerRank`, `EnemyRank`, `Margin`, `Decision`, `Reason`,
+  `PlayerScore`, `EnemyScore`) in a nested `ConditionalWeakTable`; when the generation, scoring
+  method identity, names and all displayed values match, it returns
+  before building the `DiagnosticRules.Context` and formatting the line, so unchanged state
+  allocates nothing. A line is written only when a displayed value changed. Enabling the option
+  increments a generation so the current state is logged again after a disable/enable cycle.
 
 ## Console command
 
@@ -689,10 +711,12 @@ the Gale `dev` profile.
   `GearScore.GetScoreInputs(Character)` returns the clamped `GearScore.ScoreInputs` (armor, weapon
   damage, health, stamina and Eitr at least 0) built by the private `CollectInputs` that
   `GearScore.Compute` also uses; it does not change scores or targeting. `CollectInputs` reads
-  player armor from `Inventory.GetEquippedItems()` and player weapon damage from the equipped
-  weapon; when no weapon is equipped (`IsWeapon` finds none among the equipped items), it reads the
-  best weapon in `Inventory.GetHotbar()` (`m_gridPos.y == 0`, slots 1 to 8), through
-  `AccumulateArmor` and `AccumulateWeapon`. It reads the totals with `Character.GetMaxHealth()`,
+  `Inventory.GetAllItems()` once (the internal `m_inventory` list, no allocation) and iterates it:
+  for players it takes armor from `m_equipped` items through `AccumulateArmor` and weapon damage
+  from the equipped weapon (`IsWeapon`); when no weapon is equipped, it accumulates the best
+  non-equipped weapon with `m_gridPos.y == 0` (the hotbar row, slots 1 to 8) in the same pass, so
+  `Inventory.GetEquippedItems()` and `Inventory.GetHotbar()` (temporary lists and LINQ) are not
+  called. It reads the totals with `Character.GetMaxHealth()`,
   `Character.GetMaxStamina()` and `Character.GetMaxEitr()`. Remote players have no replicated
   hotbar, so `ComputeFromZdo` still reads the equipped right/left hand hashes; health is replicated
   in the ZDO (`maxHealth`), but stamina and Eitr are local only and read 0 on the host for a remote
@@ -729,7 +753,11 @@ the Gale `dev` profile.
   `TypeLoadException: Could not load type of field 'FormulaRules+Formula:_expression'` and failed
   the plugin. Keeping NCalc types out of fields and method signatures lets type scanning succeed;
   NCalc.Core resolves only when `Compile` and `EvaluateNumber` are JIT-compiled after `Awake`
-  starts.
+  starts. The compiled `Formula` also stores an int `_fastPath` (no NCalc type) and an internal
+  `UsesFastPath` property: `Compile` sets it when the normalized text equals the role default
+  (`DefaultFormula` or `DefaultEnemyFormula`), and `EvaluateNumber` then computes the same clamped
+  sum or `({armor} + {health}) * 7` in double precision with the same finite, float and negative
+  clamping rules, without taking the lock, boxing doubles or calling NCalc `Evaluate`.
 - NCalc parameters are set through `Expression.Parameters["armor"]`, `["weapon"]`, `["level"]`,
   `["health"]`, `["stamina"]` and `["eitr"]` before each `Evaluate()`. NCalc accepts these
   placeholders directly. Placeholder names are trimmed and lowercased before parsing;
@@ -1864,8 +1892,8 @@ targeting.
 
 - `Plugin.Update` polls the config file timestamp (`ReadConfigWriteTimeUtc`) at most once per
   `ConfigCheckInterval` (1 s, `Time.unscaledTime`) instead of every frame; the biome catalog poll
-  (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (5 s). Config reload and
-  biome refresh can therefore lag up to 1 s and 5 s. `Awake` sets `_nextConfigCheckTime` and
+  (`RefreshBiomeOrderIfCatalogChanged`) runs every `BiomeRefreshInterval` (15 s). Config reload and
+  biome refresh can therefore lag up to 1 s and 15 s. `Awake` sets `_nextConfigCheckTime` and
   `_nextBiomeRefreshTime`.
 - The armor message and armor log are event-driven. `Plugin.Update` each frame only reads the
   single `ArmorBiomeScore.ConsumeLocalArmorRefresh()` boolean; it checks no activation, settings,
@@ -1874,7 +1902,7 @@ targeting.
   (`NotifyLocalArmorChanged` via the `Humanoid.EquipItem`/`Humanoid.UnequipItem` postfixes),
   config reload and setting change (`Config.ConfigReloaded` and `Config.SettingChanged` handlers in
   `Awake`, plus the successful reload block in `Update`), local player spawn
-  (`Player.SetLocalPlayer` postfix), a change of the `ActiveOrder` array reference in the 5 s biome
+  (`Player.SetLocalPlayer` postfix), a change of the `ActiveOrder` array reference in the 15 s biome
   catalog poll, and plugin startup (`Awake`). Multiple events in one frame, including the internal
   unequip of an old piece during an armor swap, coalesce into one refresh with the final
   equipment. The pause overlay text is recomputed only by `RefreshPauseMessage` in that pending
@@ -1907,7 +1935,7 @@ targeting.
 - `ArmorBiomeScore.GetIngredientIndex` keeps the cheap reference/count checks and runs the
   `GetIndexSourceSignature` scan (`Resources.FindObjectsOfTypeAll` for smelters, fermenters,
   cooking stations, spawn lists, plants and beehives) at most once per `IndexRefreshInterval`
-  (5 s, `Time.time`) while the object instances and counts are unchanged; a changed object
+  (30 s, `Time.time`) while the object instances and counts are unchanged; a changed object
   instance or count still rebuilds immediately.
 - `BiomeRules.GetRank` uses `NormalizedEquals`, an allocation-free comparison that ignores outer
   whitespace, inner spaces, hyphens and underscores and matches case-insensitively, instead of
@@ -1915,6 +1943,29 @@ targeting.
   that a biome name with no name character (for example `"-_-"`) has rank -1.
 - `ScoringConfig.ResolveCurrentMethod` caches the resolved `IScoringMethod` until the
   `ScoreMethod` value changes.
+- `EnemyFear.BuildInput` reads `Enabled.Value` and `CrownEquipment.IsEquipped(player)` once into
+  locals and sets `TargetWearsCrown = crown` and
+  `IsRetaliating = enabled && !crown && IsRetaliatingCore(ai, player)`. The public `IsRetaliating`
+  keeps the `IsActiveFor(attacker)` gate and then calls `IsRetaliatingCore`, which checks the
+  `Retaliations` table, `Attacker` and `GetTarget`; `BuildInput` therefore does not read `Enabled`
+  or the crown twice through `IsActiveFor`.
+- `ArmorBiomeScore.GetPlayerRank` returns the rank cached in `PlayerArmorResult.Rank`, and
+  `GetEnemyRank` returns the rank cached in `EnemyBiomeCache.Rank` while the `ActiveOrder` array
+  reference is unchanged, so the targeting path no longer runs `BiomeRules.GetRank` over the order
+  on every fear evaluation.
+- `GearScore.CollectInputs` walks `Inventory.GetAllItems()` once with no temporary list or LINQ
+  pipeline (`m_equipped` for equipped armor/weapon, `m_gridPos.y == 0` for the hotbar weapon
+  fallback). `FormulaRules.Formula` uses a direct double-precision arithmetic path for the two
+  default formulas instead of NCalc parameter boxing and evaluation; custom formulas keep the NCalc
+  path.
+- `BiomeCatalog.GetBiomeDataField` caches the reflected static `BiomeData` field per manager type,
+  and the `Update` biome catalog refresh period is 15 s (`BiomeRefreshInterval`).
+- `EnemyFear.LogDiagnosticIfEnabled` stores a snapshot of every displayed diagnostic value per
+  enemy/player pair and skips building the context and formatting the line when the generation and
+  all displayed values are unchanged; only `IScoringMethod.GetDiagnosticScores` (cached gear scores
+  for ScoreFormula, constants for ArmorBiome) runs on each call while `DetailedLogs` is enabled.
+- The Debug build and the full test suite (1212 tests passed, 0 failed) cover these changes; no
+  live game session was run for this performance set.
 - `Patches.MonsterAI_UpdateTarget_DropFearedTarget.Prefix` returns before the crown check and
   `EnemyFear.IsFeared` when the current target is not a `Player`, so monster-vs-monster targets
   skip the fear evaluation; player targets still run the full evaluation every frame.

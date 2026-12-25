@@ -390,6 +390,14 @@ internal static class GearRulesTests
                 30f,
                 defaultFormula.Evaluate(10f, 20f, 2, 0f, 0f, 0f)
             );
+            Check.True(
+                "formula: default player formula uses the arithmetic fast path",
+                defaultFormula.UsesFastPath
+            );
+            Check.True(
+                "formula: default player formula fast path returns NaN for a non-finite result",
+                float.IsNaN(defaultFormula.Evaluate(float.PositiveInfinity, 0f, 1, 0f, 0f, 0f))
+            );
         }
 
         Check.Equal(
@@ -413,7 +421,32 @@ internal static class GearRulesTests
                 770f,
                 defaultEnemyFormula.Evaluate(10f, 20f, 1, 100f, 50f, 25f)
             );
+            Check.True(
+                "formula: default enemy formula uses the arithmetic fast path",
+                defaultEnemyFormula.UsesFastPath
+            );
+            Check.Near(
+                "formula: default enemy formula fast path clamps negative armor and health to 0",
+                0f,
+                defaultEnemyFormula.Evaluate(-10f, 20f, 1, -5f, 50f, 25f)
+            );
+            Check.True(
+                "formula: default enemy formula fast path returns NaN for a non-finite result",
+                float.IsNaN(defaultEnemyFormula.Evaluate(float.PositiveInfinity, 0f, 1, 0f, 0f, 0f))
+            );
         }
+        Check.True(
+            "formula: custom formula does not use the arithmetic fast path",
+            TryCompile(
+                "{armor} + 1",
+                out FormulaRules.Formula customFormula,
+                out string customFormulaError
+            )
+                && customFormula != null
+                && !customFormula.UsesFastPath
+                && !float.IsNaN(customFormula.Evaluate(1f, 0f, 1, 0f, 0f, 0f)),
+            customFormulaError
+        );
         Check.True(
             "formula: enemy formula rejects the stamina placeholder",
             !TryCompileEnemy("{stamina}", out _, out string enemyStaminaError)

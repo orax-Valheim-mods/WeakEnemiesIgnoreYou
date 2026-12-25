@@ -22,6 +22,9 @@ internal static class BiomeCatalog
     private const string EnglishLanguageName = "English";
     private const string BiomeKeyPrefix = "biome_";
     private static Type _biomeManagerType;
+    private static Type _biomeDataFieldType;
+    private static FieldInfo _biomeDataField;
+    private static bool _biomeDataFieldResolved;
     private static Dictionary<string, string> _englishBiomeNames;
 
     /// <summary>
@@ -269,16 +272,12 @@ internal static class BiomeCatalog
         }
         catch (Exception) { }
 
-        Type managerType = GetBiomeManagerType();
-        if (managerType != null)
+        FieldInfo dataField = GetBiomeDataField();
+        if (dataField != null)
         {
             try
             {
-                FieldInfo dataField = managerType.GetField(
-                    "BiomeData",
-                    BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
-                );
-                if (dataField?.GetValue(null) is IDictionary data)
+                if (dataField.GetValue(null) is IDictionary data)
                 {
                     foreach (DictionaryEntry entry in data)
                         AddCustomBiomeName(names, entry.Value);
@@ -291,16 +290,12 @@ internal static class BiomeCatalog
 
     private static string GetBiomeManagerDisplayName(Heightmap.Biome biome)
     {
-        Type managerType = GetBiomeManagerType();
-        if (managerType == null)
+        FieldInfo dataField = GetBiomeDataField();
+        if (dataField == null)
             return null;
         try
         {
-            FieldInfo dataField = managerType.GetField(
-                "BiomeData",
-                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
-            );
-            if (dataField?.GetValue(null) is IDictionary data)
+            if (dataField.GetValue(null) is IDictionary data)
             {
                 foreach (DictionaryEntry entry in data)
                 {
@@ -311,6 +306,33 @@ internal static class BiomeCatalog
         }
         catch (Exception) { }
         return null;
+    }
+
+    /// <summary>
+    /// Returns the cached static BiomeData dictionary field of the
+    /// BiomeManager type, or null when the mod is not installed. The field
+    /// lookup runs once per manager type instead of on every biome name query.
+    /// </summary>
+    private static FieldInfo GetBiomeDataField()
+    {
+        Type managerType = GetBiomeManagerType();
+        if (managerType == null)
+            return null;
+        if (_biomeDataFieldResolved && ReferenceEquals(_biomeDataFieldType, managerType))
+            return _biomeDataField;
+        FieldInfo dataField = null;
+        try
+        {
+            dataField = managerType.GetField(
+                "BiomeData",
+                BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static
+            );
+        }
+        catch (Exception) { }
+        _biomeDataFieldType = managerType;
+        _biomeDataField = dataField;
+        _biomeDataFieldResolved = true;
+        return dataField;
     }
 
     private static Type GetBiomeManagerType()

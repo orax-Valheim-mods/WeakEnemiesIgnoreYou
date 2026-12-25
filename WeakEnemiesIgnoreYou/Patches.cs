@@ -1,3 +1,4 @@
+using System;
 using HarmonyLib;
 using UnityEngine;
 
@@ -17,6 +18,21 @@ internal static class Patches
     [HarmonyPatch(typeof(BaseAI), "FindEnemy")]
     internal static class BaseAI_FindEnemy_SkipFearedPlayers
     {
+        private static readonly AccessTools.FieldRef<BaseAI, Character> CharacterRef =
+            AccessTools.FieldRefAccess<BaseAI, Character>("m_character");
+
+        /// <summary>
+        /// Forces the field ref to initialize at plugin load so a missing game
+        /// field fails visibly at startup instead of during combat.
+        /// </summary>
+        public static void Initialize()
+        {
+            if (CharacterRef == null)
+                throw new InvalidOperationException(
+                    "Required BaseAI.m_character field was not found."
+                );
+        }
+
         private static bool Prefix(BaseAI __instance, ref Character __result)
         {
             if (__instance is not MonsterAI ai || !WeakEnemiesIgnoreYou.Enabled.Value)
@@ -25,7 +41,9 @@ internal static class Patches
             if (!EnemyFear.HasUncrownedPlayer())
                 return true;
 
-            Character self = __instance.GetComponent<Character>();
+            Character self = CharacterRef(__instance);
+            if (self == null)
+                self = __instance.GetComponent<Character>();
             if (self == null)
                 return true;
 

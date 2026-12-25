@@ -15,7 +15,10 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     public const string PluginName = "WeakEnemiesIgnoreYou";
     public const string PluginVersion = "0.1.0";
     private const float ConfigCheckInterval = 1f;
-    private const float BiomeRefreshInterval = 5f;
+
+    // Biome catalog refresh builds name lists and calls Enum.GetNames, so it
+    // runs less often than the cheap config file write-time check.
+    private const float BiomeRefreshInterval = 15f;
 
     internal static ManualLogSource Log;
 
@@ -85,6 +88,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
         _nextConfigCheckTime = Time.unscaledTime + ConfigCheckInterval;
         _nextBiomeRefreshTime = Time.unscaledTime + BiomeRefreshInterval;
         EnemyFear.Initialize();
+        Patches.BaseAI_FindEnemy_SkipFearedPlayers.Initialize();
         _harmony = new Harmony(PluginGUID);
         _harmony.PatchAll();
         Config.SettingChanged += OnConfigSettingChanged;
