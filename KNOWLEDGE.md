@@ -2198,6 +2198,8 @@ targeting.
   `BepInEx/config/orax.WeakEnemiesIgnoreYou.cfg` if the old build rewrote it, then remove
   `BepInEx/_vpm_trial`. The next Diagnose run should probe the old build as a plugin for
   comparison with the 0.0185 ms/frame and 0.017 KB/frame measured for `master` at 19:07 (folder
-  `2026-12-25/180728-359-ef9bf46e321648409ae3ebbd15ade81a`). Do not run a Debug build during the
-  trial: the post-build step would recreate `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a
-  duplicate-GUID load failure.
+  `2026-12-25/180728-359-ef9bf46e321648409ae3ebbd15ade81a`); both builds report plugin version
+  `0.1.0`, so the old build is identified only by its SHA256 `0bdf6ce5...`. The `master` test
+  suite fails while the old DLL is deployed (old patch set and master-only expectations). Do not
+  run a Debug build during the trial: the post-build step would recreate
+  `BepInEx/scripts/WeakEnemiesIgnoreYou` and cause a duplicate-GUID load failure.
