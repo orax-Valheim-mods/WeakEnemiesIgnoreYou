@@ -1985,3 +1985,30 @@ targeting.
   cache expiry timing during combat, the `ScoreFormula` and `CrownEquipment` cache delays in game,
   and the ConfigurationManager slider rendering were not observed (binding, range, call sites and
   clamping are covered by the IL tests).
+- Live check of the rebuilt Debug DLL from commit `ac65a31` in the Gale `dev` profile
+  (2026-12-25 10:11-10:21, world `test1`, SHA256 `cfbee7f6...`): `LogOutput.log` shows
+  `WeakEnemiesIgnoreYou 0.1.0 loaded.` with no patch exception, the load line contains
+  `ScoringCacheDuration=1`, and the first load added `ScoringCacheDuration = 1` to the profile
+  config. The pause overlay at world load showed the cached message (`Non-aggressive biomes:
+  Meadows, Black Forest` / `Aggressive biomes: Swamp, Mountain, Plains, Mistlands, Ashlands,
+  Deep North`). Editing `ArmorBiomeMargin` from 2 to 0 while the pause menu stayed open logged
+  `Configuration reloaded... ArmorBiomeMargin=0` and the overlay showed the margin 0 groups
+  (`Non-aggressive biomes: Meadows, Black Forest, Swamp, Mountain` / `Aggressive biomes: Plains,
+  Mistlands, Ashlands, Deep North`) without reopening the menu. Editing `ScoringCacheDuration`
+  from 1 to 0.25 (with `ArmorBiomeMargin` back to 2 in the same edit) logged
+  `Configuration reloaded... ScoringCacheDuration=0.25, ... ArmorBiomeMargin=2`; editing it from
+  0.25 to 0.01 clamped it to `ScoringCacheDuration=0.05` in the reload log and the saved config.
+  `unequip_item ArmorWolfChest` changed `weakenemiesignoreyou scorevalues` from `armor=61` to
+  `armor=41` with three armor pieces, and equipping the chest again restored the four pieces;
+  the top-left armor change message was not captured in the screenshots. With a temporary
+  `ScoreMethod = ScoreFormula` and `ScoringCacheDuration = 10`, `weakenemiesignoreyou scores`
+  showed player score 211, then 422 after equipping `THSwordGold_FrostFire`; the log shows two
+  Digi's Lag Meter `over 10 s` reports between the two calls, so more than 10 s passed and the
+  cache could have expired naturally. The live check of the non-armor `GearScore.Invalidate`
+  path is therefore inconclusive and stays covered only by the IL tests. Restoring the config
+  file while the session ran reloaded `ScoreMethod=ArmorBiome` and the file was rewritten with
+  `ScoringCacheDuration = 10` (the in-memory value); the config was restored again after Valheim
+  closed and matches the backup byte for byte (SHA256 `3be8d667...`, no `ScoringCacheDuration`
+  key). The four armor pieces were restored and yaw was unchanged (335.073); health stayed 1, and
+  `goto` returned the player to the original X/Z (-3822.6, -4357.3); the player settled at
+  Y 43.5 instead of the original 46.4. Valheim was closed.
