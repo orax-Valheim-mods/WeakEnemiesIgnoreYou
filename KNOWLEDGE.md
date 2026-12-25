@@ -352,14 +352,14 @@ the Gale `dev` profile.
   `_localArmorVersion`. The cheap instance and count checks still run on every
   `GetIngredientIndex` call, and a changed instance or count rebuilds immediately with a fresh
   signature. Live check in Valheim 1.0.32 on the Gale `dev` profile (Plains, 25 Dec 2026,
-  temporary probe logs removed after the test): the AxeStone, ShieldBoneTower and
-  THSwordGold_FrostFire equips and the THSwordGold_FrostFire unequip logged 8
-  `NotifyLocalArmorChanged` events (4 of them with a null item) and 85 `GetIngredientIndex`
-  checks with 0 signature scans and 0 rebuilds, while the 3 armor item events (HelmetOdin,
-  ArmorWolfChest unequip and re-equip) each gave exactly 1 scan on the next index check and 0
-  rebuilds; the index was built once at plugin reload, and `armorinfo` still reported Mountain
-  rank 3 with the original four pieces after the equipment was restored. `BuildIngredientIndex`
-  reads
+  temporary probe logs removed after the test): weapon and shield actions (AxeStone and
+  ShieldBoneTower equips, the THSwordGold_FrostFire equip that unequipped both, then the
+  THSwordGold_FrostFire unequip) logged 8 `NotifyLocalArmorChanged` events (2 with a null item)
+  and 85 `GetIngredientIndex` checks with 0 signature scans and 0 rebuilds; each armor item
+  event (one HelmetOdin equip call that did not change the equipped set, ArmorWolfChest unequip
+  and re-equip) gave exactly 1 scan on the next index check and 0 rebuilds; the index was built
+  once at plugin reload, and `armorinfo` still reported Mountain rank 3 with the original four
+  pieces after the equipment was restored. `BuildIngredientIndex` reads
   `ObjectDB.m_recipes` (skipping `m_upgraderResource`), conversions from every loaded `Smelter`,
   `Fermenter` and `CookingStation` collected by `FindIndexSources`, enabled
   `ZoneSystem.m_vegetation` prefabs, `SpawnSystemList.m_spawners` (skipping disabled spawners and
