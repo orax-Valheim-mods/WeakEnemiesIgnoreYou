@@ -1142,8 +1142,9 @@ the Gale `dev` profile.
   and registered `armorinfo` and `armoringredients`. A later live reload ran `TakeLegacyCommands`
   and `CommandConfig.BindCommandName`, removed those old entries and left
   `CommandName = WeakEnemiesIgnoreYou` in `[Commands]`. Armor ingredient lines and the console
-  command subcommands were not exercised live; their format, migration, dispatch and IL wiring are
-  covered by automated tests without launching the game.
+  command subcommands were not exercised live at that time (the 26 Dec 2026 run later ran `help`
+  and four subcommands; see the Live validation section); their format, migration, dispatch and IL
+  wiring are covered by automated tests without launching the game.
 - Live DetailedLogs proof on the Gale `dev` profile (2026-12-17 17:23, DLL `3876ab3a...`): with
   `DetailedLogs = true`, the config reload logged `DetailedLogs=True` and 14 diagnostic lines
   appeared for the 14 loaded Plains enemies within 40 m, all
@@ -2385,14 +2386,49 @@ Follow-ups applied after the audit:
   folded back into `HasUncrownedPlayer` and `SameUncrownedPlayers`. Behavior is unchanged;
   the test count in the body was updated to 1235.
 
-Live validation is still pending. On 25 Dec 2026 at 22:38 local the game was closed; the last
-`dev` profile session log ends at 19:39 with the previous build. Each Debug build is copied to
-`BepInEx/scripts/WeakEnemiesIgnoreYou` by the post-build step, so the next launch loads the new
-DLL. Checklist for that session:
-- Load line and `WeakEnemiesIgnoreYou 0.1.0 loaded.`, with no Harmony patch error.
-- `DetailedLogs` on: at most one recomputation per pair every 0.25 s and one line per state change.
-- Walk an enemy into and out of a dungeon: exclusion changes within 1 s.
-- Equip or unequip the crown and an armor piece: message and log refresh at once.
-- `armorinfo`, `biomes` and `armoringredients` commands report the expected biomes.
-- Optional: ValheimProfiler or Lag Meter run, compared with the `master` reference at 19:07
-  (0.0185 ms/frame, 0.017 KB/frame, 60.00 FPS, 0 hitches).
+## Live validation (26 Dec 2026)
+
+The live validation was done on 26 Dec 2026 in Valheim 1.0.32, Gale `dev` profile, world
+`test1`, with the Debug build of `938db65` deployed in `BepInEx/scripts/WeakEnemiesIgnoreYou`.
+Results:
+- Load: `WeakEnemiesIgnoreYou 0.1.0 loaded.` and 7 Harmony patches, with no mod warning or
+  error in `LogOutput.log`.
+- Commands: `help` (6 subcommands), `armorinfo`, `armoringredients`, `biomes` and `scorevalues`
+  ran and reported the expected biomes and scores (`armor=79 weapon=35 health=25 stamina=50
+  eitr=0`).
+- Config hot reload: external edits of `DetailedLogs` and `ScoreMethod` took effect in about
+  1-3 s. Each edit wrote two identical `Configuration reloaded` lines (harmless); the values
+  were correct.
+- Diagnostics (`DetailedLogs=true`): one line per enemy and player pair per state change, with
+  no repeat in a stable state. Naked player: `vanilla aggressive reason=unknown armor biome`.
+  Mountain armor vs Goblin: `vanilla aggressive reason=armor margin not reached`. AshLands armor
+  vs Goblin: `fear reason=player is stronger`. Blob and Draugr outside a crypt with AshLands
+  armor: `fear`.
+- Fear control: with a Flametal chest, goblins at 1.4-8 m did not target or attack. Unequipping
+  it switched them to `vanilla aggressive` and they attacked within seconds; re-equipping it
+  switched them back to `fear` and they stopped at once.
+- On-screen messages: the top-left armor-change message appeared on an armor change. The pause
+  message listed the expected biomes, stayed hidden with `HelmetCrownofValheim` and reappeared
+  with `HelmetDrake`.
+- `ScoreMethod=ScoreFormula`: `biomes` returned the not-`ArmorBiome` refusal, `scores` reported
+  player 189 and Goblin 2065, and diagnostics logged
+  `method=ScoreFormula decision=vanilla aggressive reason=player score not higher` while goblins
+  attacked. Switching back to `ArmorBiome` gave `fear` again.
+- Dungeon exclusion: inside a Sunken Crypt (Swamp, `inInterior:true`), Blob and Draugr at 4.5-7 m
+  logged `decision=vanilla aggressive reason=dungeon excluded` and stayed alerted with
+  `targetsPlayer` true. Outside the crypt, Draugr and BlobElite logged `fear`.
+- Game state after the test: config file restored byte for byte, gear restored, god mode off,
+  world saved, Valheim closed. Saved `test1` world side effects: two goblins spawned by console
+  remain near the Plains camp (-3849,-4337), the Sunken Crypt near (-2487,-4110) is unlocked with
+  the Swamp Key and its gate is left open, and player `Test` is at the Meadows spawn (-5, 38.2,
+  -324) with 1/25 HP and no food (the tombstone was recovered and consumed after one death at
+  session start). The console `maxCarryWeight` read 1e10 during the session and 300 at the end;
+  the cause was not investigated.
+
+Limits of this run:
+- The 0.25 s per-pair detailed-log throttle was not timed.
+- The 1 s dungeon cache was not tested on an enemy moved between the surface and the interior;
+  exclusion was only observed with enemies inside and outside separately.
+- Behavior with the crown equipped was not retested in an attack scenario; the crown only gated
+  the pause message.
+- The optional ValheimProfiler or Lag Meter run was not done.
