@@ -1195,52 +1195,6 @@ internal static class GearRulesTests
             gatesAgree && strongRulesAgree && weakRulesAgree
         );
 
-        object p1 = new object();
-        object p2 = new object();
-        object p3 = new object();
-        var snapshot = new PlayerListSnapshotCache<object>();
-        var loaded = new List<object>();
-        object matching = p1;
-        bool SnapshotGet(float now) =>
-            snapshot.Get(loaded, now, 1f, item => ReferenceEquals(item, matching));
-        Check.True("fear: player snapshot cache returns false for an empty list", !SnapshotGet(0f));
-        loaded.Add(p1);
-        Check.True(
-            "fear: player snapshot cache computes when the list gains a player",
-            SnapshotGet(0f)
-        );
-        matching = p2;
-        Check.True(
-            "fear: player snapshot cache reuses the result while the delay holds and the list is unchanged",
-            SnapshotGet(0.5f)
-        );
-        Check.True("fear: player snapshot cache recomputes after the delay", !SnapshotGet(1f));
-        matching = p1;
-        Check.True(
-            "fear: player snapshot cache serves the cached result without calling the check before the delay",
-            !SnapshotGet(1.5f)
-        );
-        snapshot.Invalidate();
-        Check.True("fear: player snapshot cache recomputes after Invalidate", SnapshotGet(1.6f));
-        matching = p3;
-        loaded[0] = p3;
-        Check.True(
-            "fear: player snapshot cache recomputes when a player is replaced by another reference",
-            SnapshotGet(1.7f)
-        );
-        matching = p1;
-        loaded.Insert(0, p2);
-        Check.True(
-            "fear: player snapshot cache recomputes when a player joins or the order changes",
-            !SnapshotGet(1.8f)
-        );
-        matching = p3;
-        loaded.RemoveAt(0);
-        Check.True(
-            "fear: player snapshot cache recomputes when a player leaves",
-            SnapshotGet(1.9f)
-        );
-
         var notPlayer = Base();
         notPlayer.TargetIsPlayer = false;
         Check.True("fear: non-player target is ignored", !FearRules.IsFeared(notPlayer));

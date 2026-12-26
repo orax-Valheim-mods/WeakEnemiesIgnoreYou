@@ -20,7 +20,6 @@
     <Compile Include="../../WeakEnemiesIgnoreYou/FormulaSlot.cs" Link="FormulaSlot.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/ScoreFormulaConfig.cs" Link="ScoreFormulaConfig.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/FearRules.cs" Link="FearRules.cs" />
-    <Compile Include="../../WeakEnemiesIgnoreYou/PlayerListSnapshotCache.cs" Link="PlayerListSnapshotCache.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/DiagnosticRules.cs" Link="DiagnosticRules.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/ScoreFormulaDiagnosticRules.cs" Link="ScoreFormulaDiagnosticRules.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/ArmorBiomeDiagnosticRules.cs" Link="ArmorBiomeDiagnosticRules.cs" />

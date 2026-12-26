@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using UnityEngine;
 
 namespace WeakEnemiesIgnoreYou;
@@ -47,11 +48,10 @@ internal static partial class EnemyFear
         public bool InDungeon { get; }
     }
 
-    private static readonly PlayerListSnapshotCache<Player> UncrownedPlayers =
-        new PlayerListSnapshotCache<Player>();
-
-    // Cached delegate so the snapshot cache allocates nothing per call.
-    private static readonly Predicate<Player> MatchesUncrownedPlayer = IsUncrownedPlayer;
+    private static bool _hasUncrownedPlayerCache;
+    private static float _hasUncrownedPlayerCacheTime = float.NegativeInfinity;
+    private static Player[] _hasUncrownedPlayers = Array.Empty<Player>();
+    private static int _hasUncrownedPlayerCount;
 
     /// <summary>
     /// Returns true when the player is hostile to the enemy, does not wear the
@@ -62,13 +62,7 @@ internal static partial class EnemyFear
     {
         if (ai == null || self == null || target is not Player player)
             return false;
-        FearRules.Input input = BuildInput(
-            ai,
-            self,
-            player,
-            ReadGate(player),
-            BeginSearch(ai, self).InDungeon
-        );
+        FearRules.Input input = ReadInput(ai, self, player);
         return FearRules.ShouldFear(in input);
     }
 
@@ -80,13 +74,7 @@ internal static partial class EnemyFear
     {
         if (ai == null || self == null || target is not Player player)
             return false;
-        FearRules.Input input = BuildInput(
-            ai,
-            self,
-            player,
-            ReadGate(player),
-            BeginSearch(ai, self).InDungeon
-        );
+        FearRules.Input input = ReadInput(ai, self, player);
         LogDiagnosticIfEnabled(ai, self, player, in input);
         return FearRules.IsFeared(in input);
     }
@@ -168,30 +156,64 @@ internal static partial class EnemyFear
     }
 
     /// <summary>
-    /// True when the player exists and does not wear the Crown of Valheim.
-    /// Passed to the player snapshot cache as a cached delegate so the check
-    /// allocates nothing per call.
+    /// Reads the mod switch, the crown state and the per-enemy dungeon state,
+    /// then builds the fear input for one target.
     /// </summary>
-    private static bool IsUncrownedPlayer(Player player)
+    private static FearRules.Input ReadInput(MonsterAI ai, Character self, Player player)
     {
-        return player != null && !CrownEquipment.IsEquipped(player);
+        TargetGate gate = ReadGate(player);
+        return BuildInput(ai, self, player, in gate, BeginSearch(ai, self).InDungeon);
     }
 
     /// <summary>
     /// True when at least one loaded player does not wear the Crown of
     /// Valheim. FindEnemy uses it to fall back to vanilla behavior when every
     /// player is excluded by the crown rule. The result is cached for
-    /// ScoringConfig.GetCacheDuration seconds and recomputed at once when the
-    /// loaded player list changes, and CrownEquipment.Invalidate drops it.
+    /// ScoringConfig.GetCacheDuration seconds, is recomputed at once when the
+    /// loaded player list changes, and is dropped at once by
+    /// CrownEquipment.Invalidate.
     /// </summary>
     public static bool HasUncrownedPlayer()
     {
-        return UncrownedPlayers.Get(
-            Player.GetAllPlayers(),
-            Time.time,
-            ScoringConfig.GetCacheDuration(),
-            MatchesUncrownedPlayer
-        );
+        List<Player> players = Player.GetAllPlayers();
+        float now = Time.time;
+        if (
+            now - _hasUncrownedPlayerCacheTime < ScoringConfig.GetCacheDuration()
+            && SameUncrownedPlayers(players)
+        )
+            return _hasUncrownedPlayerCache;
+        if (_hasUncrownedPlayers.Length < players.Count)
+            _hasUncrownedPlayers = new Player[players.Count];
+        bool result = false;
+        for (int i = 0; i < players.Count; i++)
+        {
+            Player player = players[i];
+            _hasUncrownedPlayers[i] = player;
+            if (!result && player != null && !CrownEquipment.IsEquipped(player))
+                result = true;
+        }
+        _hasUncrownedPlayerCount = players.Count;
+        _hasUncrownedPlayerCache = result;
+        _hasUncrownedPlayerCacheTime = now;
+        return result;
+    }
+
+    /// <summary>
+    /// True when the loaded player list holds the same references in the same
+    /// order as the snapshot taken with the cached HasUncrownedPlayer result,
+    /// so a player joining, leaving, being replaced or moving drops the cache
+    /// without a new hook.
+    /// </summary>
+    private static bool SameUncrownedPlayers(List<Player> players)
+    {
+        if (players.Count != _hasUncrownedPlayerCount)
+            return false;
+        for (int i = 0; i < players.Count; i++)
+        {
+            if (!ReferenceEquals(players[i], _hasUncrownedPlayers[i]))
+                return false;
+        }
+        return true;
     }
 
     /// <summary>
@@ -201,7 +223,7 @@ internal static partial class EnemyFear
     /// </summary>
     public static void InvalidateUncrownedPlayerCache()
     {
-        UncrownedPlayers.Invalidate();
+        _hasUncrownedPlayerCacheTime = float.NegativeInfinity;
     }
 
     private static FearRules.Input BuildInput(

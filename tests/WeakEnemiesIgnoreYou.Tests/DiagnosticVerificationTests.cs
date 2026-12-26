@@ -200,13 +200,13 @@ internal static class DiagnosticVerificationTests
         );
 
         var isFeared = mod.DecodeIl(EnemyFearType, "IsFeared");
-        int buildInputIndex = IndexOfCall(isFeared, EnemyFearType, "BuildInput");
+        int readInputIndex = IndexOfCall(isFeared, EnemyFearType, "ReadInput");
         int logIndex = IndexOfCall(isFeared, EnemyFearType, "LogDiagnosticIfEnabled");
         int rulesIndex = IndexOfCall(isFeared, FearRulesType, "IsFeared");
         Check.True(
             "EnemyFear.IsFeared builds the input, logs diagnostics when enabled, then returns the unchanged fear rule",
-            buildInputIndex >= 0
-                && logIndex > buildInputIndex
+            readInputIndex >= 0
+                && logIndex > readInputIndex
                 && rulesIndex > logIndex
                 && !HasCall(isFeared, EnemyFearType, "ClearTarget")
                 && !HasCall(isFeared, EnemyFearType, "EnsureTarget")
@@ -247,7 +247,7 @@ internal static class DiagnosticVerificationTests
         Check.True(
             "diagnostic logging caches every displayed value and formats a line only when the state changes",
             HasField(log, EnemyFearType, "DiagnosticStates")
-                && HasField(log, EnemyFearType + "/DiagnosticState", "Line")
+                && !HasField(log, EnemyFearType + "/DiagnosticState", "Line")
                 && HasField(log, EnemyFearType + "/DiagnosticState", "Generation")
                 && HasField(log, EnemyFearType + "/DiagnosticState", "Method")
                 && HasField(log, EnemyFearType + "/DiagnosticState", "EnemyName")

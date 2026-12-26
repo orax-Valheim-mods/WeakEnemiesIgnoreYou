@@ -1007,8 +1007,9 @@ internal static class PatchVerificationTests
 
         var shouldFear = mod.DecodeIl(EnemyFearType, "ShouldFear");
         Check.True(
-            "EnemyFear.ShouldFear delegates to FearRules.ShouldFear",
-            HasCall(shouldFear, FearRulesType, "ShouldFear")
+            "EnemyFear.ShouldFear builds the input through ReadInput and delegates to FearRules.ShouldFear",
+            HasCall(shouldFear, EnemyFearType, "ReadInput")
+                && HasCall(shouldFear, FearRulesType, "ShouldFear")
         );
         var isFeared = mod.DecodeIl(EnemyFearType, "IsFeared");
         Check.True(
@@ -1022,14 +1023,13 @@ internal static class PatchVerificationTests
                 && HasCall(isActiveFor, CrownEquipmentType, "IsEquipped")
         );
         var hasUncrownedPlayer = mod.DecodeIl(EnemyFearType, "HasUncrownedPlayer");
-        var isUncrownedPlayer = mod.DecodeIl(EnemyFearType, "IsUncrownedPlayer");
         Check.True(
-            "EnemyFear.HasUncrownedPlayer scans the loaded players through the snapshot cache and its crown check",
+            "EnemyFear.HasUncrownedPlayer scans the loaded players with the crown check and compares the cached player list",
             HasCall(hasUncrownedPlayer, "Player", "GetAllPlayers")
+                && HasCall(hasUncrownedPlayer, CrownEquipmentType, "IsEquipped")
+                && HasCall(hasUncrownedPlayer, EnemyFearType, "SameUncrownedPlayers")
                 && HasCall(hasUncrownedPlayer, ScoringConfigType, "GetCacheDuration")
-                && HasField(hasUncrownedPlayer, EnemyFearType, "UncrownedPlayers")
-                && HasField(hasUncrownedPlayer, EnemyFearType, "MatchesUncrownedPlayer")
-                && HasCall(isUncrownedPlayer, CrownEquipmentType, "IsEquipped")
+                && HasField(hasUncrownedPlayer, EnemyFearType, "_hasUncrownedPlayerCache")
         );
         var buildInput = mod.DecodeIl(EnemyFearType, "BuildInput", 5);
         Check.True(
@@ -1091,10 +1091,17 @@ internal static class PatchVerificationTests
                     i.OpCode == "newobj" && i.TargetType == EnemyFearType + "/TargetGate"
                 )
         );
+        var readInput = mod.DecodeIl(EnemyFearType, "ReadInput");
         Check.True(
-            "EnemyFear.IsFeared reads the gate through ReadGate and passes it to BuildInput",
-            HasCall(isFeared, EnemyFearType, "ReadGate")
-                && HasCall(isFeared, EnemyFearType, "BuildInput")
+            "EnemyFear.ReadInput reads the gate through ReadGate, starts the search and calls BuildInput",
+            HasCall(readInput, EnemyFearType, "ReadGate")
+                && HasCall(readInput, EnemyFearType, "BeginSearch")
+                && HasCall(readInput, EnemyFearType, "BuildInput")
+        );
+        Check.True(
+            "EnemyFear.IsFeared builds the input through ReadInput without reading the gate again",
+            HasCall(isFeared, EnemyFearType, "ReadInput")
+                && !HasCall(isFeared, EnemyFearType, "ReadGate")
                 && !HasCall(isFeared, EnemyFearType, "IsRetaliating")
                 && !HasCall(isFeared, EnemyFearType, "IsActiveFor")
         );

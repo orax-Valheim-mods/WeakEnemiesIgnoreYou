@@ -17,7 +17,6 @@ internal static partial class EnemyFear
 
     private sealed class DiagnosticState
     {
-        public string Line;
         public int Generation;
         public IScoringMethod Method;
         public string EnemyName;
@@ -127,9 +126,7 @@ internal static partial class EnemyFear
             Decision = decision,
             Reason = reason,
         };
-        string line = scoringMethod.FormatDiagnostic(ai, self, player, in context);
         state.Generation = _diagnosticGeneration;
-        state.Line = line;
         state.Method = scoringMethod;
         state.EnemyName = enemyName;
         state.PlayerName = playerName;
@@ -142,6 +139,8 @@ internal static partial class EnemyFear
         state.Reason = reason;
         state.PlayerScore = playerScore;
         state.EnemyScore = enemyScore;
-        WeakEnemiesIgnoreYou.Log?.LogInfo(line);
+        WeakEnemiesIgnoreYou.Log?.LogInfo(
+            scoringMethod.FormatDiagnostic(ai, self, player, in context)
+        );
     }
 }
