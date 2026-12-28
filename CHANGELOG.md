@@ -1,3 +1,12 @@
+## [0.2.1] - 2026-12-28
+
+### 📚 Documentation
+
+- Correct console command case guidance
+
+### 🚜 Refactor
+
+- Replace NCalc with built-in formula parser
 ## [0.2.0] - 2026-12-26
 
 ### 🚀 Features
@@ -43,6 +52,7 @@
 ### ⚙️ Miscellaneous Tasks
 
 - *(workflows)* Call reusable workflows and tools from master
+- *(release)* Bump version to v0.2.0
 ## [0.1.0] - 2026-12-22
 
 ### ⚙️ Miscellaneous Tasks

@@ -14,7 +14,7 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
 {
     public const string PluginGUID = "orax.WeakEnemiesIgnoreYou";
     public const string PluginName = "WeakEnemiesIgnoreYou";
-    public const string PluginVersion = "0.2.0";
+    public const string PluginVersion = "0.2.1";
 
     // Fallback poll interval for the config file, used only when the file
     // watcher cannot start.
