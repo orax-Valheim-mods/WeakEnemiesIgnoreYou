@@ -27,13 +27,15 @@ internal static class ScoreFormulaConfig
         + "{health} (total health).";
     public const string Description =
         "Formula used to compute the gear score of players when ScoreMethod is ScoreFormula. "
-        + "The formula is evaluated with NCalc.\n"
+        + "The formula uses +, -, *, /, %, parentheses and functions such as Round, Pow, Max, "
+        + "Min, Abs, Sqrt, Floor and Ceiling.\n"
         + PlaceholderLines;
     public const string EnemyDescription =
         "Formula used to compute the gear score of enemies when ScoreMethod is ScoreFormula. "
         + "Cannot be empty; an empty or invalid value logs a warning and uses the default formula. "
         + "Enemies have no stamina or Eitr, so {stamina} and {eitr} are not allowed. "
-        + "The formula is evaluated with NCalc.\n"
+        + "The formula uses +, -, *, /, %, parentheses and functions such as Round, Pow, Max, "
+        + "Min, Abs, Sqrt, Floor and Ceiling.\n"
         + EnemyPlaceholderLines;
 
     public static ConfigEntry<string> Entry { get; private set; }

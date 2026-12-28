@@ -45,7 +45,6 @@
 
   <ItemGroup>
     <PackageReference Include="JotunnLib" Version="2.30.2" />
-    <PackageReference Include="NCalc" Version="7.7.0" />
   </ItemGroup>
 
   <PropertyGroup>
@@ -81,37 +80,6 @@
     <Copy SourceFiles="$(VALHEIM_MANAGED)/gui_framework.dll" DestinationFolder="$(UNITY_FOLDER)/Assets/Assemblies" />
     <Copy SourceFiles="$(VALHEIM_MANAGED)/com.rlabrecque.steamworks.net.dll" DestinationFolder="$(UNITY_FOLDER)/Assets/Assemblies" />
     <Copy SourceFiles="$(VALHEIM_MANAGED)/SoftReferenceableAssets.dll" DestinationFolder="$(UNITY_FOLDER)/Assets/Assemblies" />
-  </Target>
-
-  <!-- Embed the NCalc runtime dependencies as resources so the mod ships as one DLL.
-       NCalc.Core, NCalc.Domain and System.Text.Json use their netstandard2.0 builds:
-       the net462 builds reference System.ValueTuple, which Unity Mono does not
-       resolve to mscorlib; netstandard2.0 uses the netstandard facade instead. -->
-  <Target Name="EmbedRuntimeDependencies" BeforeTargets="PrepareResources" DependsOnTargets="ResolveReferences">
-    <ItemGroup>
-      <EmbeddedResource
-        Include="@(ReferenceCopyLocalPaths)"
-        Condition="'%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'Microsoft.Bcl.AsyncInterfaces.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'Microsoft.Extensions.DependencyInjection.Abstractions.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'Microsoft.Extensions.Logging.Abstractions.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'NCalc.Parser.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Buffers.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Collections.Immutable.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Memory.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Numerics.Vectors.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Runtime.CompilerServices.Unsafe.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Text.Encodings.Web.dll' Or '%(ReferenceCopyLocalPaths.Filename)%(ReferenceCopyLocalPaths.Extension)' == 'System.Threading.Tasks.Extensions.dll'">
-        <LogicalName>WeakEnemiesIgnoreYou.Dependencies.%(Filename)%(Extension)</LogicalName>
-        <WithCulture>false</WithCulture>
-        <Type>Non-Resx</Type>
-      </EmbeddedResource>
-      <EmbeddedResource Include="$(NuGetPackageRoot)ncalc.core/7.7.0/lib/netstandard2.0/NCalc.Core.dll">
-        <LogicalName>WeakEnemiesIgnoreYou.Dependencies.NCalc.Core.dll</LogicalName>
-        <WithCulture>false</WithCulture>
-        <Type>Non-Resx</Type>
-      </EmbeddedResource>
-      <EmbeddedResource Include="$(NuGetPackageRoot)ncalc.domain/7.7.0/lib/netstandard2.0/NCalc.Domain.dll">
-        <LogicalName>WeakEnemiesIgnoreYou.Dependencies.NCalc.Domain.dll</LogicalName>
-        <WithCulture>false</WithCulture>
-        <Type>Non-Resx</Type>
-      </EmbeddedResource>
-      <EmbeddedResource Include="$(NuGetPackageRoot)system.text.json/8.0.6/lib/netstandard2.0/System.Text.Json.dll">
-        <LogicalName>WeakEnemiesIgnoreYou.Dependencies.System.Text.Json.dll</LogicalName>
-        <WithCulture>false</WithCulture>
-        <Type>Non-Resx</Type>
-      </EmbeddedResource>
-    </ItemGroup>
   </Target>
 
   <Target Name="JotunnPostBuildTask" AfterTargets="Build">

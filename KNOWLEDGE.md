@@ -850,60 +850,72 @@ the Gale `dev` profile.
   and sources; `forceRefresh=false` reuses `GetPlayerArmorResult`. A null player returns an empty
   result.
 
-## Score formula and NCalc
+## Score formula
 
-- `FormulaRules` wraps NCalc 7.7.0 (MIT). NCalc is referenced from both the mod project and the test
-  project. The default formula is stored in `FormulaRules.DefaultFormula`.
-- `FormulaRules.Formula` stores the NCalc `Expression` in an `object` field (`_expression`) and
-  casts it to `Expression` inside `EvaluateNumber`. Script Engine calls `Type.IsAssignableFrom` on
-  the plugin types during `LoadDLL`, before the plugin static constructor can install
-  `DependencyResolver`; when `_expression` was typed `NCalc.Expression`, Script Engine logged
-  `TypeLoadException: Could not load type of field 'FormulaRules+Formula:_expression'` and failed
-  the plugin. Keeping NCalc types out of fields and method signatures lets type scanning succeed;
-  NCalc.Core resolves only when `Compile` and `EvaluateNumber` are JIT-compiled after `Awake`
-  starts. The compiled `Formula` also stores an int `_fastPath` (no NCalc type) and an internal
-  `UsesFastPath` property: `Compile` sets it when the normalized text equals the role default
-  (`DefaultFormula` or `DefaultEnemyFormula`), and `EvaluateNumber` then computes the same clamped
-  sum or `({armor} + {health}) * 7` in double precision with the same finite, float and negative
-  clamping rules, without taking the lock, boxing doubles or calling NCalc `Evaluate`.
-- NCalc parameters are set through `Expression.Parameters["armor"]`, `["weapon"]`, `["level"]`,
-  `["health"]`, `["stamina"]` and `["eitr"]` before each `Evaluate()`. NCalc accepts these
-  placeholders directly. Placeholder names are trimmed and lowercased before parsing;
-  `GetParameterNames()` rejects unknown or bare parameter names. Player formulas allow `{armor}`,
-  `{weapon}`, `{health}`, `{stamina}` and `{eitr}`; `{level}` is rejected because players have no
-  star level. Enemy formulas allow `{armor}`, `{weapon}`, `{level}` and `{health}`. `FormulaKind`
-  (`Player`, `Enemy`) selects a private `Role` holding the error label (`ScoreFormula` or
-  `EnemyScoreFormula`), the default text, the empty error, the placeholder list and the allowed
+- `FormulaRules` owns the scoring formula roles, normalization, compile validation, clamping and
+  runtime fallback. Formulas are parsed and evaluated natively in C#; the mod has no NCalc
+  dependency, no dependency resolver and no embedded dependency resources. The default formula is
+  stored in `FormulaRules.DefaultFormula`.
+- `FormulaParser` (`FormulaParser.cs`) is a dedicated recursive-descent parser that turns
+  normalized formula text into an immutable `FormulaExpression` tree (`FormulaExpression.cs`). It
+  knows only the formula grammar: decimal numbers (with optional exponent), `+ - * / %`, unary
+  `-`, parentheses, `{placeholder}` names bound to parameter indexes and calls to the functions
+  registered in `FormulaFunctions`. It does not know roles, defaults, clamping or
+  fallback. `FormulaRules.ParameterNames` fixes the parameter array order (`armor`, `weapon`,
+  `level`, `health`, `stamina`, `eitr`); the parser binds `{name}` to that index. Unknown bare
+  identifiers fail as unknown placeholders; unknown function names fail compile-time validation.
+- `FormulaFunctions` (`FormulaFunctions.cs`) is the case-sensitive table of accepted math
+  functions with exact argument counts, all evaluated in double precision with `System.Math`:
+  unary `Abs`, `Acos`, `Asin`, `Atan`, `Ceiling`, `Cos`, `Exp`, `Floor`, `Ln`, `Log10`, `Sign`,
+  `Sin`, `Sqrt`, `Tan`, `Truncate`; binary `Atan2`, `IEEERemainder`, `Log(value, base)`, `Pow`,
+  `Round(value, digits)`, `Max`, `Min`. `Round` uses `Convert.ToInt32` for the digit count and
+  `MidpointRounding.ToEven`, matching the previous NCalc defaults. `%` has the same precedence as
+  `*` and `/`. Other NCalc features (comparisons, logical, bitwise and shift operators, ternary
+  `?:`, `if`/`in`, string functions) are not part of the formula language and fail as syntax errors
+  (`{armor} > 1` reports `Unexpected character '>' ...`).
+- `FormulaRules.TryNormalize` still runs before parsing: it trims and lowercases placeholder names,
+  rejects unknown or disallowed placeholders, converts `×` to `*`, `÷` to `/`, `−`/`–` to `-`,
+  non-breaking spaces to spaces and decimal commas between two digits to `.` outside function
+  argument parentheses; commas inside a function call separate arguments.
+- `FormulaRules.Formula` stores the parsed `FormulaExpression` in `_expression` and an int
+  `_fastPath` (plus the internal `UsesFastPath` property). `Compile` sets the fast path when the
+  normalized text equals the role default (`DefaultFormula` or `DefaultEnemyFormula`), and
+  `EvaluateNumber` then computes the same clamped sum or `({armor} + {health}) * 7` in double
+  precision with the same finite, float and negative clamping rules, without building the
+  parameter array or walking the expression tree. Custom formulas clamp inputs to armor, weapon,
+  health, stamina and Eitr >= 0 and level >= 1, build the six-entry `double[]` parameter array in
+  `ParameterNames` order and call `FormulaExpression.Evaluate`. Expression nodes are immutable and
+  evaluation uses only locals, so no lock is needed. Results below 0 are clamped to 0; a
+  non-finite or non-numeric result returns NaN. `EvaluateNumber` is the shared core of `Evaluate`
+  and also reports whether the raw result is numeric; evaluation exceptions are caught and stored
+  in `LastError`.
+- `FormulaKind` (`Player`, `Enemy`) selects a private `Role` holding the error label (`ScoreFormula`
+  or `EnemyScoreFormula`), the default text, the empty error, the placeholder list and the allowed
   placeholders; `GetLabel` and `GetDefaultFormula` expose the label and default text, and
-  `Compile(FormulaKind, text, out formula, out error)` is the single compile entry point.
-  `Formula.Evaluate` is the only evaluation method (6 arguments).
-- Inputs are clamped to armor, weapon, health, stamina and Eitr >= 0 and level >= 1. Results below 0
-  are clamped to 0; non-numeric or non-finite results return NaN. `EvaluateNumber` is the shared
-  core of `Evaluate` and also reports whether the raw result is numeric.
-  `FormulaRules.EvaluateOrFallback(configured, fallback, ..., out bool configuredFailed)` evaluates
+  `Compile(FormulaKind, text, out formula, out error)` is the single compile entry point. Player
+  formulas allow `{armor}`, `{weapon}`, `{health}`, `{stamina}` and `{eitr}`; `{level}` is rejected
+  because players have no star level. Enemy formulas allow `{armor}`, `{weapon}`, `{level}` and
+  `{health}`; `{stamina}` and `{eitr}` are rejected. `Formula.Evaluate` is the only evaluation
+  method (6 arguments).
+- `FormulaRules.EvaluateOrFallback(configured, fallback, ..., out bool configuredFailed)` evaluates
   the configured formula, sets `configuredFailed` when a non-null configured formula returns NaN,
   and then uses the role's default formula (`DefaultFormula` or `DefaultEnemyFormula`) when the
   configured formula is missing or returns NaN; it returns NaN when both fail.
   `FormulaSlot.Evaluate` uses it, and `GearScore.EvaluateScore` uses the slot and the 6-argument
   `GearRules.ComputeScore(armor, weaponDamage, level, health, stamina, eitr)` (the only
   `ComputeScore` overload) only as a last resort.
-- `TryNormalize` converts `×` to `*`, `÷` to `/`, `−`/`–` to `-`, non-breaking spaces to spaces, and
-  decimal commas between two digits to `.` outside function argument parentheses. Commas inside a
-  function call separate arguments. NCalc built-in functions (`Round`, `Pow`, `Max`, `Min`, ...) are
-  allowed; an unknown function fails compile-time validation.
-- `Compile` checks `HasErrors()`, `GetParameterNames()` and a sample evaluation through
-  `EvaluateNumber` with the `FormulaRules` constants `SampleArmor=3.5`, `SampleWeapon=5`,
+- `Compile` parses the normalized text with `FormulaParser.TryParse` and then evaluates a sample
+  through `EvaluateNumber` with the `FormulaRules` constants `SampleArmor=3.5`, `SampleWeapon=5`,
   `SampleLevel=2`, `SampleHealth=100`, `SampleStamina=50` and `SampleEitr=25`, so valid divisions by
-  `{health}`, `{stamina}` or `{eitr}` (for example `{armor} / {health}`) compile. A non-numeric
-  result (for example `{armor} > 1`) is rejected with `must return a number (check function names).`
-  A constant formula without placeholders that returns a non-finite result (`1 / 0`, `Pow(10, 50)`)
-  is rejected with `must return a finite number (check division by zero or overflow).` A formula
-  that is non-finite at the sample values (for example `{armor} / ({health} - 100)`) or with
+  `{health}`, `{stamina}` or `{eitr}` (for example `{armor} / {health}`) compile. A constant
+  formula without placeholders that returns a non-finite result (`1 / 0`, `Pow(10, 50)`) is
+  rejected with `must return a finite number (check division by zero or overflow).` A formula that
+  is non-finite at the sample values (for example `{armor} / ({health} - 100)`) or with
   placeholders (`{armor} / ({weapon} - {weapon})`) compiles; it returns NaN at runtime when the
-  inputs hit the non-finite point and `EvaluateOrFallback` uses the default formula.
-  `Formula.Evaluate` stores the caught exception type and message in `LastError`, and `Compile`
-  reports evaluation exceptions as `<label> failed to evaluate. Details: <error>`. Invalid formulas
-  log `Invalid ScoreFormula: <error> Falling back to the default formula.` or
+  inputs hit the non-finite point and `EvaluateOrFallback` uses the default formula. Evaluation
+  exceptions are stored in `LastError` and reported by `Compile` as
+  `<label> failed to evaluate. Details: <error>`. Invalid formulas log
+  `Invalid ScoreFormula: <error> Falling back to the default formula.` or
   `Invalid EnemyScoreFormula: <error> Falling back to the default formula.` and use the role's
   default formula (`FormulaRules.DefaultFormula` or `FormulaRules.DefaultEnemyFormula`). A
   configured formula that returns NaN at runtime (for example `{armor} / ({health} - 100)` at health
@@ -931,37 +943,16 @@ the Gale `dev` profile.
   `character is not Player` to `EvaluateScore`; `ComputeFromZdo` (remote players) passes false. The
   `scores` command uses `GearScore.Get` and so shows the enemy score computed with
   `EnemyScoreFormula`.
-- NCalc 7.7.0 uses 14 runtime DLLs: `NCalc.Core.dll`, `NCalc.Domain.dll`, `NCalc.Parser.dll`,
-  `Microsoft.Bcl.AsyncInterfaces.dll`, `Microsoft.Extensions.DependencyInjection.Abstractions.dll`,
-  `Microsoft.Extensions.Logging.Abstractions.dll`, `System.Buffers.dll`,
-  `System.Collections.Immutable.dll`, `System.Memory.dll`, `System.Numerics.Vectors.dll`,
-  `System.Runtime.CompilerServices.Unsafe.dll`, `System.Text.Encodings.Web.dll`,
-  `System.Text.Json.dll`, `System.Threading.Tasks.Extensions.dll`. `NCalc.dll` (the facade package
-  assembly) is not referenced by the mod and is not embedded. All 14 DLLs are embedded in
-  `WeakEnemiesIgnoreYou.dll` as manifest resources named `WeakEnemiesIgnoreYou.Dependencies.<file>`
-  by the `EmbedRuntimeDependencies` MSBuild target in `WeakEnemiesIgnoreYou.csproj`
-  (`ReferenceCopyLocalPaths`, `LogicalName`, `<WithCulture>false</WithCulture>`,
-  `<Type>Non-Resx</Type>`); no dependency file is deployed next to the plugin. `NCalc.Core`,
-  `NCalc.Domain` and `System.Text.Json` are embedded from the netstandard2.0 package folders under
-  `$(NuGetPackageRoot)` (pinned versions 7.7.0, 7.7.0 and 8.0.6) instead of the net462 package
-  assets selected by NuGet for net48. The net462 builds reference `System.ValueTuple`, which is not
-  present as a separate DLL in Valheim's Managed folder; the live Unity session logged
-  `TypeLoadException` in `NCalc.Visitors.EvaluationVisitorHelper.EvaluateBinary` while evaluating
-  the default formula. The netstandard2.0 builds reference the `netstandard` facade instead. The
-  embedded resources' SHA256 hashes match the netstandard2.0 package files.
-- Script Engine loads plugins from memory with `Assembly.Load(byte[])`, so BepInEx's preloader
-  `LocalResolve` does not search `BepInEx/scripts` for dependencies. The plugin static constructor
-  calls `DependencyResolver.Install(PluginName)` before `Awake`; it registers two `AssemblyResolve`
-  handlers. `ResolveFromEmbeddedResources` reads
-  `WeakEnemiesIgnoreYou.Dependencies.<simpleName>.dll` from the plugin manifest resources with
-  `GetManifestResourceStream` and loads it with `Assembly.Load(byte[])`;
-  `ResolveFromPluginDirectory` keeps a folder fallback that loads a matching DLL with
-  `Assembly.LoadFrom` from the plugin assembly directory, `BepInEx/scripts/<plugin>`,
-  `BepInEx/plugins/<plugin>`, `BepInEx/plugins`, `Paths.PluginPath/<plugin>` or `Paths.PluginPath`.
-  Each Debug build copies only `WeakEnemiesIgnoreYou.dll`, its PDB and MDB to
-  `BepInEx/scripts/<plugin>`, removes other files from that folder left by older builds (warning if
-  locked) and removes the obsolete `BepInEx/plugins/_manual_install/<plugin>` folder (warning if
-  locked). The Release package contains only the single plugin DLL under `plugins`.
+- NCalc was removed: `DependencyResolver.cs`, the plugin static constructor, the
+  `EmbedRuntimeDependencies` MSBuild target and the NCalc package references in both projects are
+  gone; the mod DLL embeds no dependency resources and references no NCalc assembly. Script Engine
+  loads plugins from memory with `Assembly.Load(byte[])`, so BepInEx's preloader `LocalResolve`
+  does not search `BepInEx/scripts`; no runtime dependency resolution is needed now because the
+  plugin only references BepInEx, Harmony, Jotunn and game assemblies. Each Debug build copies
+  only `WeakEnemiesIgnoreYou.dll`, its PDB and MDB to `BepInEx/scripts/<plugin>`, removes other
+  files from that folder left by older builds (warning if locked) and removes the obsolete
+  `BepInEx/plugins/_manual_install/<plugin>` folder (warning if locked). The Release package
+  contains only the single plugin DLL under `plugins`.
 - The profile dev config has `[General]` with `Enabled = true`, `ExcludeBosses = true` and
   `ExcludeDungeons = true`; `[Scoring]` with
   `ScoreFormula = {armor} + {weapon} + {health} + {stamina} + {eitr}`,
@@ -1206,6 +1197,19 @@ the Gale `dev` profile.
 
 ## History and root causes found
 
+- NCalc removal (2026-12-28): `FormulaRules` no longer uses NCalc 7.7.0. A native recursive-descent
+  parser (`FormulaParser`), immutable expression tree (`FormulaExpression`) and `System.Math`
+  function table (`FormulaFunctions`) replace it; `DependencyResolver.cs`, the plugin static
+  constructor, the `EmbedRuntimeDependencies` target and the NCalc package references were removed.
+  The documented arithmetic language (`+ - * / %`, unary `-`, parentheses, 22 math functions),
+  precedence, `Round` midpoint rounding, clamping and fallback are unchanged; all arithmetic runs
+  in double precision (NCalc used unchecked Int32 for integer sub-expressions, which only differs
+  for constant formulas beyond the Int32 range). NCalc features outside the documented arithmetic
+  language (comparisons, logical, bitwise and shift operators, ternary `?:`, `if`/`in`, string
+  functions) are now syntax errors (`{armor} > 1` reports `Unexpected character '>'`).
+  During the change, the running Gale `dev` session hot-reloaded the rebuilt DLL and logged
+  `WeakEnemiesIgnoreYou 0.2.0 loaded.` with no load failure or exception; that session uses
+  `ScoreMethod=ArmorBiome`, so its live config did not exercise the new evaluator.
 - Crown of Valheim history: the old `Player.InCrownMode` bypass patch, the `MonsterAI.UpdateAI`
   tracking patch, `EnemyFear.ShouldIgnoreCrown`, `EnemyFear.BeginUpdateAI`, `EnemyFear.EndUpdateAI`,
   `FearRules.ShouldIgnoreCrown` and their tests were removed so vanilla Crown protection stays
@@ -1338,14 +1342,14 @@ the Gale `dev` profile.
   `ScoreMethod=ArmorBiome`) and no patch exception.
 - Tests:
   `dotnet run --project tests/WeakEnemiesIgnoreYou.Tests/WeakEnemiesIgnoreYou.Tests.csproj -c Debug`
-  passes 1235 checks. They cover the pure gear, formula, fear, biome, armor biome and crown rules
+  passes 1241 checks. They cover the pure gear, formula, fear, biome, armor biome and crown rules
   (including retaliation regardless of gear until the enemy loses its target, and the absence of a
   fixed retaliation timer or vanilla timer resets, biome order parsing and single-bit filtering,
   armor biome ingredient mapping, highest biome, margin semantics and method routing,
   HelmetCrownofValheim prefab matching and TargetWearsCrown), the live gear scenarios (413, 367, 225
   and 127 against Goblin 205 and Lox 320), game assembly metadata/IL including the four Harmony
-  patch targets, the ArmorBiomeScore and CrownEquipment adapters, embedded dependency
-  resources/single-DLL layout, BiomeManager custom biome discovery, read-only `AcceptedBiomes`,
+  patch targets, the ArmorBiomeScore and CrownEquipment adapters, absence of embedded dependency
+  resources and single-DLL layout, BiomeManager custom biome discovery, read-only `AcceptedBiomes`,
   biome and scoring config sections and legacy migration checks, the dedicated prefix-only/old
   prefix+postfix retaliation equivalence checks (zero/canceled damage, multiple attackers,
   third-party target, dead/tamed/non-hostile guard, lost/replaced target and no later aggro write),
@@ -1453,7 +1457,8 @@ dotnet run --project tests/WeakEnemiesIgnoreYou.Tests -c Debug
 It runs three groups of checks:
 
 - Gear score, score formula, fear, biome order, armor biome, diagnostic and crown tests on
-  `GearRules.cs`, `FormulaRules.cs`, `FearRules.cs`, `BiomeRules.cs`, `ArmorBiomeRules.cs`,
+  `GearRules.cs`, `FormulaRules.cs`, `FormulaParser.cs`, `FormulaExpression.cs`,
+  `FormulaFunctions.cs`, `FearRules.cs`, `BiomeRules.cs`, `ArmorBiomeRules.cs`,
   `IngredientBiomeIndex.cs`, `DiagnosticRules.cs`, `ScoreFormulaDiagnosticRules.cs`,
   `ArmorBiomeDiagnosticRules.cs`, `ArmorBiomeMessageRules.cs`, `ScoringMethodRules.cs`,
   `CommandRules.cs`, `CommandConfig.cs` and `CrownRules.cs`, the same files the mod uses
@@ -1476,10 +1481,11 @@ It runs three groups of checks:
   style use, the pause message width default `1200`, `100` to `4000` range, description,
   `GetPauseMessageWidth` reader, `OnGUI` width and automatic word wrap checks, and removal of the
   old `ArmorBiomePauseMessageLineLength` key, missing weapon or armor, item quality, star level
-  multiplier, the default NCalc formula, custom formulas and placeholders (`{armor}`, `{weapon}`,
-  `{health}`, `{stamina}`, `{eitr}` for players; `{armor}`, `{weapon}`, `{level}`, `{health}` for
-  enemies), Unicode operators, decimal commas, operator precedence, built-in functions (`Round`,
-  `Pow`, `Max`), invalid syntax, unknown placeholders and functions, division by zero, clamping to 0
+  multiplier, the default formula, custom formulas, parser functions and placeholders (`{armor}`,
+  `{weapon}`, `{health}`, `{stamina}`, `{eitr}` for players; `{armor}`, `{weapon}`, `{level}`,
+  `{health}` for enemies), Unicode operators, decimal commas, operator precedence, every built-in
+  function (including `Round` midpoints to even), function arity and case errors, scientific
+  notation, invalid syntax, unknown placeholders and functions, division by zero, clamping to 0
   and strict score comparison, remote player ZDO quality rules, the fear decision (disabled, bosses,
   dungeon enemies, tamed, neutral, dead, equal and weaker players, wild non-tamed non-boss Lox and
   GoblinBrute), the Crown of Valheim rule (wearing `HelmetCrownofValheim` disables the mod like
@@ -1549,14 +1555,17 @@ It runs three groups of checks:
   single-bit flags with `BiomeRules.IsSingleBiome`, that `BiomeRules` no longer hardcodes accepted
   biome names, compare scores with the strict `cgt` instruction, read the ZDO equipment keys,
   initialize the reflection cache in `Awake`, and create Harmony with the plugin GUID and `PatchAll`
-  in `Awake` (and `UnpatchSelf` in `OnDestroy`). It also checks that `FormulaRules` creates
-  `NCalc.Expression`, calls `GetParameterNames` and evaluates a sample through `EvaluateNumber`,
-  keeps NCalc types out of its fields so Script Engine can scan the plugin types before
-  `DependencyResolver` resolves `NCalc.Core`, that `GearScore.ReloadSlot` reloads slots and logs
-  invalid formulas, that `GearScore.EvaluateScore` evaluates the slot, logs the runtime fallback
-  warning and falls back to `GearRules.ComputeScore`, that `FormulaSlot` is linked into the tests,
-  and that the plugin static constructor installs `DependencyResolver`, which registers an
-  `AssemblyResolve` handler that loads embedded dependency resources and keeps a folder fallback. It
+  in `Awake` (and `UnpatchSelf` in `OnDestroy`). It also checks that `FormulaParser`,
+  `FormulaExpression` and `FormulaFunctions` exist, that `FormulaRules.Compile` parses with
+  `FormulaParser.TryParse` and evaluates a sample through `EvaluateNumber`, that `EvaluateNumber`
+  evaluates the parsed `FormulaExpression` without NCalc, that `FormulaRules.Formula` stores the
+  immutable parsed expression in `_expression` with `_fastPath` and no lock field, that
+  `GearScore.ReloadSlot` reloads slots and logs invalid formulas, that `GearScore.EvaluateScore`
+  evaluates the slot, logs the runtime fallback warning and falls back to
+  `GearRules.ComputeScore`, that `FormulaSlot` is linked into the tests, and that the plugin type
+  has no static constructor and no `DependencyResolver` type. The profile checks also verify that
+  the mod DLL embeds no dependency resources, references no NCalc assembly and that the scripts
+  folder contains only the DLL, PDB and MDB. It
   also verifies `ArmorBiomeRules` and `ArmorBiomeScore`: only local `Inventory.GetEquippedItems`
   armor counts for the local player, remote players read the four replicated armor hashes
   (`s_helmetItem`, `s_chestItem`, `s_legItem`, `s_shoulderItem`), recipes come from

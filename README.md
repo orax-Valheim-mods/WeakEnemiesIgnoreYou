@@ -75,20 +75,22 @@ enemies have no stamina or Eitr, so `{stamina}` and `{eitr}` are not allowed in 
 The enemy placeholder values are read the same way as for players, except that enemies count their
 whole carried loadout instead of only the equipped items.
 
-The formulas support `+`, `-`, `*`, `/`, parentheses, decimal numbers, the `×`, `÷` and `−` symbols,
-and functions such as `Round`, `Pow`, `Max`, `Min`, `Abs`, `Sqrt`, `Floor` and `Ceiling`. Function
-names are case-sensitive.
+The formulas support `+`, `-`, `*`, `/`, `%`, unary `-`, parentheses, decimal numbers, the `×`,
+`÷` and `−` symbols, and these functions: `Abs`, `Acos`, `Asin`, `Atan`, `Atan2`, `Ceiling`, `Cos`,
+`Exp`, `Floor`, `IEEERemainder`, `Ln`, `Log`, `Log10`, `Max`, `Min`, `Pow`, `Round`, `Sign`, `Sin`,
+`Sqrt`, `Tan` and `Truncate`. Function names are case-sensitive, and each function takes a fixed
+number of arguments. Any other operator or function name is rejected as an invalid formula.
 
 Examples:
 
 - `({armor} + {weapon}) * 1.5`
 - `Round(Pow({armor} / 10, 2) + {weapon}, 2)`
 
-Both formulas are evaluated with NCalc. A negative result counts as 0. An invalid formula,
-including an empty `EnemyScoreFormula`, logs a warning and uses the default formula. A formula
-whose result is not a finite number at runtime (for example division by zero or overflow) logs a
-warning once per formula text and uses the default formula. You can test a formula in the
-[NCalc playground](https://ncalc.gumbarros.com.br/playground.html).
+Both formulas are evaluated by the mod's built-in evaluator; no external library is required. A
+negative result counts as 0. An invalid formula, including an empty `EnemyScoreFormula`, logs a
+warning and uses the default formula. A formula whose result is not a finite number at runtime
+(for example division by zero or overflow) logs a warning once per formula text and uses the
+default formula.
 
 ## Console command
 
@@ -148,8 +150,8 @@ You can install the mod using Vortex or Gale.
 ## Manual
 
 Install BepInExPack for Valheim. Copy `WeakEnemiesIgnoreYou.dll` from the archive into
-`Steam\steamapps\common\Valheim\BepInEx\plugins\WeakEnemiesIgnoreYou\`. The NCalc runtime
-dependencies are embedded in the DLL; no separate dependency files are needed.
+`Steam\steamapps\common\Valheim\BepInEx\plugins\WeakEnemiesIgnoreYou\`. No separate dependency
+files are needed.
 
 # Other mods
 

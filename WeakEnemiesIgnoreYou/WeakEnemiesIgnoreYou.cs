@@ -42,11 +42,6 @@ internal class WeakEnemiesIgnoreYou : BaseUnityPlugin
     private int _configWatcherFailed;
     private GUIStyle _pauseMessageStyle;
 
-    static WeakEnemiesIgnoreYou()
-    {
-        DependencyResolver.Install(PluginName);
-    }
-
     private void Awake()
     {
         Log = base.Logger;

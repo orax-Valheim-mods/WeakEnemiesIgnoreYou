@@ -284,6 +284,18 @@ internal static class GearRulesTests
             return float.IsNaN(score) ? 0f : score;
         }
 
+        float EnemyScore(string text, float armor, float weapon, int level, float health)
+        {
+            bool ok = TryCompileEnemy(text, out FormulaRules.Formula formula, out string error);
+            float score = ok ? formula.Evaluate(armor, weapon, level, health, 0f, 0f) : float.NaN;
+            Check.True(
+                $"formula: enemy '{text}' evaluates with stats",
+                ok && !float.IsNaN(score),
+                error
+            );
+            return float.IsNaN(score) ? 0f : score;
+        }
+
         Check.Equal(
             "formula: default formula uses English placeholders",
             "{armor} + {weapon} + {health} + {stamina} + {eitr}",
@@ -310,7 +322,7 @@ internal static class GearRulesTests
             FormulaRules.GetDefaultFormula(FormulaRules.FormulaKind.Enemy)
         );
         Check.True(
-            "formula: default formula compiles with NCalc",
+            "formula: default formula compiles with the built-in parser",
             TryCompile(
                 FormulaRules.DefaultFormula,
                 out FormulaRules.Formula defaultFormula,
@@ -406,7 +418,7 @@ internal static class GearRulesTests
             FormulaRules.DefaultEnemyFormula
         );
         Check.True(
-            "formula: default enemy formula compiles with NCalc",
+            "formula: default enemy formula compiles with the built-in parser",
             TryCompileEnemy(
                 FormulaRules.DefaultEnemyFormula,
                 out FormulaRules.Formula defaultEnemyFormula,
@@ -473,6 +485,21 @@ internal static class GearRulesTests
                 && enemyFormula != null
                 && !float.IsNaN(enemyFormula.Evaluate(10f, 20f, 2, 100f, 50f, 25f)),
             enemyFormulaError
+        );
+        Check.Near(
+            "formula: enemy level placeholder uses the star level",
+            3f,
+            EnemyScore("{level}", 0f, 0f, 3, 0f)
+        );
+        Check.Near(
+            "formula: enemy level placeholder clamps to at least 1",
+            1f,
+            EnemyScore("{level}", 0f, 0f, 0, 0f)
+        );
+        Check.Near(
+            "formula: enemy placeholders map to the right values",
+            5013f,
+            EnemyScore("{armor} + {weapon} + {level} * 1000 + {health} * 20", 3f, 10f, 3, 100f)
         );
         Check.True(
             "formula: player formula rejects the level placeholder",
@@ -632,6 +659,17 @@ internal static class GearRulesTests
             Score("{ ARMOR } + {Weapon}", 20f, 15f, 2)
         );
         Check.Near("formula: operator precedence", 14f, Score("2 + 3 * 4", 0f, 0f, 1));
+        Check.Near("formula: modulo operator", 1f, Score("5 % 2", 0f, 0f, 1));
+        Check.Near(
+            "formula: modulo precedence with addition",
+            7f,
+            Score("1 + {armor} % 7", 20f, 0f, 1)
+        );
+        Check.Near(
+            "formula: modulo precedence with multiplication",
+            4f,
+            Score("10 % 4 * 2", 0f, 0f, 1)
+        );
         Check.Near(
             "formula: parentheses override precedence",
             20f,
@@ -807,29 +845,74 @@ internal static class GearRulesTests
                 && lengthError != null
         );
         Check.Near(
-            "formula: NCalc built-in Max function with argument separator",
+            "formula: built-in Max function with argument separator",
             30f,
             Score("Max({armor}, {weapon})", 20f, 30f, 1)
         );
         Check.Near(
-            "formula: NCalc built-in Max function without spaces around comma",
+            "formula: built-in Max function without spaces around comma",
             30f,
             Score("Max({armor},{weapon})", 20f, 30f, 1)
         );
         Check.Near(
-            "formula: NCalc parameter example Round(Pow({armor}, 2) + 10, 2)",
+            "formula: Round and Pow example Round(Pow({armor}, 2) + 10, 2)",
             19.86f,
             Score("Round(Pow({armor}, 2) + 10, 2)", 3.14f, 0f, 1)
+        );
+        Check.Near("formula: Min function", 20f, Score("Min({armor}, {weapon})", 20f, 30f, 1));
+        Check.Near("formula: Abs function", 5f, Score("Abs(-5)", 0f, 0f, 1));
+        Check.Near("formula: Sqrt function", 5f, Score("Sqrt({armor})", 25f, 0f, 1));
+        Check.Near("formula: Floor function", 2f, Score("Floor(2.9)", 0f, 0f, 1));
+        Check.Near("formula: Ceiling function", 3f, Score("Ceiling(2.1)", 0f, 0f, 1));
+        Check.Near("formula: Truncate function", 2f, Score("Truncate(2.9)", 0f, 0f, 1));
+        Check.Near("formula: Sign function", 9f, Score("Sign(0 - 5) + 10", 0f, 0f, 1));
+        Check.Near("formula: Log function with base", 2f, Score("Log(100, 10)", 0f, 0f, 1));
+        Check.Near("formula: Ln and Exp functions", 1f, Score("Ln(Exp(1))", 0f, 0f, 1));
+        Check.Near("formula: Log10 function", 3f, Score("Log10(1000)", 0f, 0f, 1));
+        Check.Near("formula: trig functions", 1f, Score("Cos(0) + Sin(0) + Tan(0)", 0f, 0f, 1));
+        Check.Near("formula: Atan2 function", 3.1416f, Score("Atan2(1, 1) * 4", 0f, 0f, 1));
+        Check.Near(
+            "formula: IEEERemainder function",
+            9f,
+            Score("IEEERemainder(3, 2) + 10", 0f, 0f, 1)
+        );
+        Check.Near(
+            "formula: Round rounds midpoints to even digits",
+            2f,
+            Score("Round(2.5, 0)", 0f, 0f, 1)
+        );
+        Check.Near("formula: scientific notation", 100f, Score("1e2", 0f, 0f, 1));
+        Check.True(
+            "formula: leading plus is rejected",
+            !TryCompile("+{armor}", out _, out string leadingPlusError) && leadingPlusError != null
+        );
+        Check.True(
+            "formula: function with too few arguments is rejected",
+            !TryCompile("Pow(2)", out _, out string missingArgumentError)
+                && missingArgumentError != null
+                && missingArgumentError.Contains("expects 2 arguments", StringComparison.Ordinal)
+        );
+        Check.True(
+            "formula: function with too many arguments is rejected",
+            !TryCompile("Abs(1, 2)", out _, out string extraArgumentError)
+                && extraArgumentError != null
+                && extraArgumentError.Contains("expects 1 argument", StringComparison.Ordinal)
+        );
+        Check.True(
+            "formula: function names are case-sensitive",
+            !TryCompile("max(1, 2)", out _, out string functionCaseError)
+                && functionCaseError != null
+                && functionCaseError.Contains("Unknown function", StringComparison.Ordinal)
         );
         Check.True(
             "formula: unknown function is rejected at compile time",
             !TryCompile("Foo({armor})", out _, out string functionError) && functionError != null
         );
         Check.True(
-            "formula: non-numeric result is rejected at compile time",
+            "formula: comparison operator is rejected at compile time",
             !TryCompile("{armor} > 1", out _, out string typeError)
                 && typeError != null
-                && typeError.Contains("must return a number", StringComparison.Ordinal)
+                && typeError.Contains("Unexpected character '>'", StringComparison.Ordinal)
         );
         Check.True(
             "formula: constant division by zero is rejected at compile time",

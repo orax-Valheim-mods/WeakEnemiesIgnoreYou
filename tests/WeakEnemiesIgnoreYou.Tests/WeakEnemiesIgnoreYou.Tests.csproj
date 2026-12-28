@@ -17,6 +17,9 @@
     <Compile Include="*.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/GearRules.cs" Link="GearRules.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/FormulaRules.cs" Link="FormulaRules.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FormulaParser.cs" Link="FormulaParser.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FormulaExpression.cs" Link="FormulaExpression.cs" />
+    <Compile Include="../../WeakEnemiesIgnoreYou/FormulaFunctions.cs" Link="FormulaFunctions.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/FormulaSlot.cs" Link="FormulaSlot.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/ScoreFormulaConfig.cs" Link="ScoreFormulaConfig.cs" />
     <Compile Include="../../WeakEnemiesIgnoreYou/FearRules.cs" Link="FearRules.cs" />
@@ -36,7 +39,6 @@
   </ItemGroup>
 
   <ItemGroup>
-    <PackageReference Include="NCalc" Version="7.7.0" />
     <Reference Include="BepInEx">
       <HintPath>$(TestBepInExCore)</HintPath>
       <Private>true</Private>

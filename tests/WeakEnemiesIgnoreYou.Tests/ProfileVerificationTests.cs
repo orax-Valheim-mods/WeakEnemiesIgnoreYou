@@ -15,26 +15,8 @@ internal static class ProfileVerificationTests
 {
     private const string ExpectedGuid = "orax.WeakEnemiesIgnoreYou";
     private const string ExpectedName = "WeakEnemiesIgnoreYou";
-    private const string ExpectedVersion = "0.1.0";
+    private const string ExpectedVersion = "0.2.0";
     private const string ScriptEngineGuid = "com.bepis.bepinex.scriptengine";
-
-    private static readonly string[] RuntimeDependencies =
-    {
-        "Microsoft.Bcl.AsyncInterfaces.dll",
-        "Microsoft.Extensions.DependencyInjection.Abstractions.dll",
-        "Microsoft.Extensions.Logging.Abstractions.dll",
-        "NCalc.Core.dll",
-        "NCalc.Domain.dll",
-        "NCalc.Parser.dll",
-        "System.Buffers.dll",
-        "System.Collections.Immutable.dll",
-        "System.Memory.dll",
-        "System.Numerics.Vectors.dll",
-        "System.Runtime.CompilerServices.Unsafe.dll",
-        "System.Text.Encodings.Web.dll",
-        "System.Text.Json.dll",
-        "System.Threading.Tasks.Extensions.dll",
-    };
 
     public static void Run(string profilePath, string modDllPath, string gameAssemblyPath)
     {
@@ -64,7 +46,7 @@ internal static class ProfileVerificationTests
         Check.Group("plugin entry point metadata", () => VerifyEntryPoint(modDllPath, core));
         Check.Group(
             "assembly dependencies resolvable in profile",
-            () => VerifyDependencies(modDllPath, deployedDll, core, plugins, scripts, managed)
+            () => VerifyDependencies(modDllPath, core, plugins, scripts, managed)
         );
         Check.Group(
             "GUID uniqueness and name conflicts in profile",
@@ -170,14 +152,6 @@ internal static class ProfileVerificationTests
                 ),
                 string.Join(", ", scriptFiles)
             );
-            foreach (string dependency in RuntimeDependencies)
-            {
-                Check.True(
-                    $"runtime dependency {dependency} is not in the scripts folder",
-                    !File.Exists(Path.Combine(deployedDirectory, dependency)),
-                    Path.Combine(deployedDirectory, dependency)
-                );
-            }
         }
     }
 
@@ -1014,42 +988,11 @@ internal static class ProfileVerificationTests
                 && !mod.DecodeIl("WeakEnemiesIgnoreYou.BiomeRules", "TryParseOrder")
                     .Any(i => i.StringValue == "Ocean")
         );
-        var pluginCctorIl = mod.DecodeIl(plugin.TypeName, ".cctor");
         Check.True(
-            "plugin static constructor installs the dependency resolver before Awake",
-            HasCall(pluginCctorIl, "WeakEnemiesIgnoreYou.DependencyResolver", "Install")
+            "plugin type has no static constructor and no dependency resolver type",
+            !mod.HasType("WeakEnemiesIgnoreYou.DependencyResolver")
+                && type.Methods.All(method => method.Name != ".cctor")
         );
-        const string ResolverType = "WeakEnemiesIgnoreYou.DependencyResolver";
-        Check.True("DependencyResolver type exists", mod.HasType(ResolverType));
-        if (mod.HasType(ResolverType))
-        {
-            var resolverInstallIl = mod.DecodeIl(ResolverType, "Install");
-            Check.True(
-                "DependencyResolver.Install registers embedded and folder AssemblyResolve handlers",
-                resolverInstallIl.Count(i =>
-                    i.TargetType == "System.AppDomain" && i.TargetMember == "add_AssemblyResolve"
-                ) == 2
-            );
-            var resolverEmbeddedIl = mod.DecodeIl(ResolverType, "ResolveFromEmbeddedResources");
-            Check.True(
-                "DependencyResolver loads embedded resources with Assembly.Load",
-                HasCall(
-                    resolverEmbeddedIl,
-                    "System.Reflection.Assembly",
-                    "GetManifestResourceStream"
-                )
-                    && HasCall(resolverEmbeddedIl, "System.Reflection.Assembly", "Load")
-                    && resolverEmbeddedIl.Any(i =>
-                        i.StringValue == "WeakEnemiesIgnoreYou.Dependencies."
-                    )
-            );
-            var resolverResolveIl = mod.DecodeIl(ResolverType, "ResolveFromPluginDirectory");
-            Check.True(
-                "DependencyResolver keeps a folder fallback for matching DLLs",
-                HasCall(resolverResolveIl, "System.IO.File", "Exists")
-                    && HasCall(resolverResolveIl, "System.Reflection.Assembly", "LoadFrom")
-            );
-        }
         Check.Equal<int?>("Enabled default is true", 1, GetConfigDefault(awakeIl, "Enabled"));
         Check.Equal<int?>(
             "ExcludeBosses default is true",
@@ -1344,7 +1287,6 @@ internal static class ProfileVerificationTests
 
     private static void VerifyDependencies(
         string modDllPath,
-        string deployedDll,
         string core,
         string plugins,
         string scripts,
@@ -1353,21 +1295,13 @@ internal static class ProfileVerificationTests
     {
         using AssemblyMetadata mod = new AssemblyMetadata(modDllPath);
         IReadOnlyList<string> resourceNames = mod.GetManifestResourceNames();
-        string deployedDirectory = Path.GetDirectoryName(Path.GetFullPath(deployedDll));
-        foreach (string dependency in RuntimeDependencies)
-        {
-            string resourceName = "WeakEnemiesIgnoreYou.Dependencies." + dependency;
-            Check.True(
-                $"runtime dependency {dependency} is embedded in the mod DLL",
-                resourceNames.Contains(resourceName),
-                resourceName
-            );
-            Check.True(
-                $"runtime dependency {dependency} is not deployed in the scripts folder",
-                !File.Exists(Path.Combine(deployedDirectory, dependency)),
-                Path.Combine(deployedDirectory, dependency)
-            );
-        }
+        Check.True(
+            "mod DLL embeds no dependency resources",
+            resourceNames.All(name =>
+                !name.StartsWith("WeakEnemiesIgnoreYou.Dependencies.", StringComparison.Ordinal)
+            ),
+            string.Join(", ", resourceNames)
+        );
         Check.True(
             "obsolete manual install dependency folder is removed",
             !Directory.Exists(Path.Combine(plugins, "_manual_install", ExpectedName)),
@@ -1376,18 +1310,15 @@ internal static class ProfileVerificationTests
 
         IReadOnlyList<AssemblyReferenceData> references = mod.GetAssemblyReferences();
         Check.True("mod DLL declares assembly references", references.Count > 0);
+        Check.True(
+            "mod DLL does not reference NCalc",
+            references.All(reference =>
+                !reference.Name.StartsWith("NCalc", StringComparison.Ordinal)
+            )
+        );
         string[] searchDirectories = { core, plugins, scripts, managed };
         foreach (AssemblyReferenceData reference in references)
         {
-            string embeddedResourceName =
-                "WeakEnemiesIgnoreYou.Dependencies." + reference.Name + ".dll";
-            if (resourceNames.Contains(embeddedResourceName))
-            {
-                Check.Info(
-                    $"{reference.Name} {reference.Version} -> embedded resource {embeddedResourceName}"
-                );
-                continue;
-            }
             string resolved = FindAssemblyFile(reference.Name, searchDirectories);
             Check.True(
                 $"reference {reference.Name} resolves in profile/game folders",

@@ -1421,13 +1421,20 @@ internal static class PatchVerificationTests
                 && HasCall(addZdoItem, GearRulesType, "GetItemDamage")
                 && HasCall(addZdoItem, GearRulesType, "Accumulate")
         );
+        const string FormulaParserType = "WeakEnemiesIgnoreYou.FormulaParser";
+        const string FormulaExpressionType = "WeakEnemiesIgnoreYou.FormulaExpression";
+        Check.True(
+            "FormulaParser, FormulaExpression and FormulaFunctions types exist",
+            mod.HasType(FormulaParserType)
+                && mod.HasType(FormulaExpressionType)
+                && mod.HasType("WeakEnemiesIgnoreYou.FormulaFunctions")
+        );
         var formulaCompile = mod.DecodeIl(FormulaRulesType, "Compile");
         Check.True(
-            "FormulaRules.Compile creates an NCalc Expression, validates placeholders and evaluates a sample through EvaluateNumber",
-            HasCall(formulaCompile, "NCalc.Expression", ".ctor")
-                && HasCall(formulaCompile, "NCalc.Expression", "HasErrors")
-                && HasCall(formulaCompile, "NCalc.Expression", "GetParameterNames")
+            "FormulaRules.Compile parses the normalized formula with FormulaParser and evaluates a sample through EvaluateNumber",
+            HasCall(formulaCompile, FormulaParserType, "TryParse")
                 && HasCall(formulaCompile, FormulaRulesType + "/Formula", "EvaluateNumber")
+                && HasField(formulaCompile, FormulaRulesType, "ParameterNames")
         );
         var formulaEvaluate = mod.DecodeIl(FormulaRulesType + "/Formula", "Evaluate", 6);
         Check.True(
@@ -1440,17 +1447,14 @@ internal static class PatchVerificationTests
             7
         );
         Check.True(
-            "FormulaRules.Formula.EvaluateNumber calls NCalc Expression.Evaluate with all six placeholder parameters",
-            HasCall(formulaEvaluateNumber, "NCalc.Expression", "Evaluate")
-                && formulaEvaluateNumber.Any(i =>
-                    i.OpCode == "callvirt" && i.TargetMember == "get_Parameters"
-                )
-                && new[] { "armor", "weapon", "level", "health", "stamina", "eitr" }.All(name =>
-                    formulaEvaluateNumber.Any(i => i.StringValue == name)
+            "FormulaRules.Formula.EvaluateNumber evaluates the parsed expression tree without NCalc",
+            HasCall(formulaEvaluateNumber, FormulaExpressionType, "Evaluate")
+                && !formulaEvaluateNumber.Any(i =>
+                    i.TargetType != null && i.TargetType.Contains("NCalc")
                 )
         );
         Check.True(
-            "FormulaRules.Formula.EvaluateNumber reads the default formula arithmetic fast path and the NCalc expression field",
+            "FormulaRules.Formula.EvaluateNumber reads the default formula arithmetic fast path and the parsed expression field",
             HasField(formulaEvaluateNumber, FormulaRulesType + "/Formula", "_fastPath")
                 && HasField(formulaEvaluateNumber, FormulaRulesType + "/Formula", "_expression")
         );
@@ -1460,12 +1464,12 @@ internal static class PatchVerificationTests
         );
         TypeData formulaType = mod.GetType(FormulaRulesType + "/Formula");
         Check.True(
-            "FormulaRules.Formula stores NCalc types only inside method bodies for Script Engine type scanning",
-            formulaType.Fields.All(field => !field.Type.Contains("NCalc"))
-                && formulaType.Fields.Any(field =>
-                    field.Name == "_expression"
-                    && (field.Type == "object" || field.Type == "System.Object")
-                )
+            "FormulaRules.Formula stores the immutable parsed expression and has no lock field",
+            formulaType.Fields.Any(field =>
+                field.Name == "_expression" && field.Type == FormulaExpressionType
+            )
+                && formulaType.Fields.Any(field => field.Name == "_fastPath" && field.Type == "int")
+                && formulaType.Fields.All(field => field.Name != "_sync")
         );
 
         Check.True("ArmorBiomeRules type exists", mod.HasType(ArmorBiomeRulesType));

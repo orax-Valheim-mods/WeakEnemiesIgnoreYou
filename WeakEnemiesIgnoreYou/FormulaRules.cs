@@ -1,16 +1,15 @@
 using System;
 using System.Collections.Generic;
-using System.Globalization;
 using System.Text;
-using NCalc;
 
 namespace WeakEnemiesIgnoreYou;
 
 /// <summary>
-/// NCalc wrapper for the configurable score formula. Player formulas support
+/// Front-end for the configurable score formula. Player formulas support
 /// {armor}, {weapon}, {health}, {stamina} and {eitr}; enemy formulas support
-/// {armor}, {weapon}, {level} and {health}. The formula is parsed once when
-/// the configuration is loaded and evaluated with NCalc parameters.
+/// {armor}, {weapon}, {level} and {health}. The formula is normalized and
+/// parsed once when the configuration is loaded, then evaluated from the
+/// immutable expression tree with clamped double parameters.
 /// </summary>
 internal static class FormulaRules
 {
@@ -83,14 +82,24 @@ internal static class FormulaRules
         new[] { "armor", "weapon", "level", "health" }
     );
 
+    // Placeholder names in the order of the parameter array passed to
+    // FormulaExpression.Evaluate.
+    private static readonly string[] ParameterNames =
+    {
+        "armor",
+        "weapon",
+        "level",
+        "health",
+        "stamina",
+        "eitr",
+    };
+
     /// <summary>
     /// Compiled score formula. Inputs are clamped to non-negative armor,
     /// weapon damage, health, stamina and Eitr and a level of at least 1.
     /// A non-numeric or non-finite result returns NaN so the caller can fall
-    /// back to the role's default formula. Negative results are clamped to 0. The
-    /// NCalc expression is stored as an object so Script Engine can scan the
-    /// plugin types before DependencyResolver resolves NCalc.Core; the typed
-    /// cast runs inside EvaluateNumber after the resolver is installed.
+    /// back to the role's default formula. Negative results are clamped to 0.
+    /// The parsed expression tree is immutable, so evaluations need no lock.
     /// </summary>
     public sealed class Formula
     {
@@ -98,11 +107,10 @@ internal static class FormulaRules
         internal const int DefaultPlayerFastPath = 1;
         internal const int DefaultEnemyFastPath = 2;
 
-        private readonly object _sync = new object();
-        private readonly object _expression;
+        private readonly FormulaExpression _expression;
         private readonly int _fastPath;
 
-        internal Formula(object expression, int fastPath)
+        internal Formula(FormulaExpression expression, int fastPath)
         {
             _expression = expression;
             _fastPath = fastPath;
@@ -125,10 +133,10 @@ internal static class FormulaRules
         }
 
         /// <summary>
-        /// Evaluates the formula and reports whether the raw result is a
-        /// number. A numeric but non-finite result returns NaN with numeric set
-        /// to true; a non-numeric result or an evaluation exception returns NaN
-        /// with numeric set to false.
+        /// Evaluates the formula and reports whether evaluation succeeded. A
+        /// numeric but non-finite result returns NaN with numeric set to true;
+        /// an evaluation exception returns NaN with numeric set to false and
+        /// stores the exception type and message in LastError.
         /// </summary>
         internal float EvaluateNumber(
             float armor,
@@ -143,10 +151,9 @@ internal static class FormulaRules
             if (_fastPath != NoFastPath)
             {
                 // Arithmetic shortcut for the default formulas: same clamping,
-                // double precision and non-finite rules as the NCalc path,
-                // without parameter boxing or expression evaluation.
+                // double precision and non-finite rules as the parsed-expression
+                // path, without building the parameter array.
                 numeric = true;
-                LastError = null;
                 double value;
                 if (_fastPath == DefaultEnemyFastPath)
                 {
@@ -168,35 +175,32 @@ internal static class FormulaRules
                     return float.NaN;
                 return Math.Max(0f, fastScore);
             }
-            lock (_sync)
+            try
+            {
+                // Order must match ParameterNames.
+                double[] parameters =
+                {
+                    (double)Math.Max(0f, armor),
+                    (double)Math.Max(0f, weaponDamage),
+                    (double)Math.Max(1, level),
+                    (double)Math.Max(0f, health),
+                    (double)Math.Max(0f, stamina),
+                    (double)Math.Max(0f, eitr),
+                };
+                double value = _expression.Evaluate(parameters);
+                numeric = true;
+                if (double.IsNaN(value) || double.IsInfinity(value))
+                    return float.NaN;
+                float score = (float)value;
+                if (float.IsNaN(score) || float.IsInfinity(score))
+                    return float.NaN;
+                return Math.Max(0f, score);
+            }
+            catch (Exception exception)
             {
                 numeric = false;
-                try
-                {
-                    LastError = null;
-                    Expression expression = (Expression)_expression;
-                    expression.Parameters["armor"] = (double)Math.Max(0f, armor);
-                    expression.Parameters["weapon"] = (double)Math.Max(0f, weaponDamage);
-                    expression.Parameters["level"] = (double)Math.Max(1, level);
-                    expression.Parameters["health"] = (double)Math.Max(0f, health);
-                    expression.Parameters["stamina"] = (double)Math.Max(0f, stamina);
-                    expression.Parameters["eitr"] = (double)Math.Max(0f, eitr);
-                    object result = expression.Evaluate();
-                    if (!TryToDouble(result, out double value))
-                        return float.NaN;
-                    numeric = true;
-                    if (double.IsNaN(value) || double.IsInfinity(value))
-                        return float.NaN;
-                    float score = (float)value;
-                    if (float.IsNaN(score) || float.IsInfinity(score))
-                        return float.NaN;
-                    return Math.Max(0f, score);
-                }
-                catch (Exception exception)
-                {
-                    LastError = exception.GetType().Name + ": " + exception.Message;
-                    return float.NaN;
-                }
+                LastError = exception.GetType().Name + ": " + exception.Message;
+                return float.NaN;
             }
         }
     }
@@ -219,10 +223,10 @@ internal static class FormulaRules
     }
 
     /// <summary>
-    /// Compiles a formula for the given role with NCalc and returns an error
-    /// message when the syntax, placeholders, function names or result type are
-    /// invalid. Player formulas reject {level}; enemy formulas reject {stamina}
-    /// and {eitr} and cannot be empty.
+    /// Compiles a formula for the given role with the built-in parser and
+    /// returns an error message when the syntax, placeholders, function names
+    /// or result type are invalid. Player formulas reject {level}; enemy
+    /// formulas reject {stamina} and {eitr} and cannot be empty.
     /// </summary>
     public static bool Compile(FormulaKind kind, string text, out Formula formula, out string error)
     {
@@ -231,48 +235,15 @@ internal static class FormulaRules
         error = null;
         if (!TryNormalize(text, role, out string normalized, out error))
             return false;
-
-        Expression expression;
-        try
-        {
-            expression = new Expression(
+        if (
+            !FormulaParser.TryParse(
                 normalized,
-                ExpressionConfiguration.Default,
-                new ExpressionContext(),
-                CultureInfo.InvariantCulture
-            );
-        }
-        catch (Exception exception)
-        {
-            error = exception.Message;
+                ParameterNames,
+                out FormulaExpression expression,
+                out error
+            )
+        )
             return false;
-        }
-
-        if (expression.HasErrors())
-        {
-            error = expression.Error?.Message ?? "Invalid formula.";
-            return false;
-        }
-
-        List<string> parameterNames;
-        try
-        {
-            parameterNames = expression.GetParameterNames();
-        }
-        catch (Exception exception)
-        {
-            error = exception.Message;
-            return false;
-        }
-
-        foreach (string name in parameterNames)
-        {
-            if (!role.IsAllowed(name))
-            {
-                error = UnknownPlaceholderError(role, name);
-                return false;
-            }
-        }
 
         bool isDefaultFormula = string.Equals(
             normalized,
@@ -301,15 +272,12 @@ internal static class FormulaRules
         );
         if (!numeric)
         {
-            error =
-                compiled.LastError != null
-                    ? role.Label + " failed to evaluate. Details: " + compiled.LastError
-                    : role.Label + " must return a number (check function names).";
+            error = role.Label + " failed to evaluate. Details: " + compiled.LastError;
             return false;
         }
         // A formula without placeholders always returns the same result, so a non-finite one is
         // invalid.
-        if (float.IsNaN(sample) && parameterNames.Count == 0)
+        if (float.IsNaN(sample) && !expression.HasPlaceholders)
         {
             error =
                 role.Label + " must return a finite number (check division by zero or overflow).";
@@ -469,48 +437,5 @@ internal static class FormulaRules
             return char.IsLetter(previous) || previous == '_';
         }
         return false;
-    }
-
-    private static bool TryToDouble(object result, out double value)
-    {
-        switch (result)
-        {
-            case sbyte number:
-                value = number;
-                return true;
-            case byte number:
-                value = number;
-                return true;
-            case short number:
-                value = number;
-                return true;
-            case ushort number:
-                value = number;
-                return true;
-            case int number:
-                value = number;
-                return true;
-            case uint number:
-                value = number;
-                return true;
-            case long number:
-                value = number;
-                return true;
-            case ulong number:
-                value = number;
-                return true;
-            case float number:
-                value = number;
-                return true;
-            case double number:
-                value = number;
-                return true;
-            case decimal number:
-                value = (double)number;
-                return true;
-            default:
-                value = 0d;
-                return false;
-        }
     }
 }
