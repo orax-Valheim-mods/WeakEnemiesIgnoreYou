@@ -15,7 +15,7 @@ internal static class CommandConfig
     public const string CommandNameDescription =
         "Console command name for the WeakEnemiesIgnoreYou command with the subcommands "
         + "help, armorinfo, armoringredients, biomes, scorevalues and scores. Leave empty to disable the command. The "
-        + "name must be one word without spaces; matching is case-insensitive.";
+        + "name must be one word without spaces and is registered in lowercase; type it in lowercase in the console.";
 
     /// <summary>
     /// Removes the old separate command name entries from the Commands

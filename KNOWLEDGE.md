@@ -156,7 +156,7 @@ the Gale `dev` profile.
   `Meadows, BlackForest, Swamp, Mountain, Plains, Mistlands, AshLands, DeepNorth`) and
   `AcceptedBiomes` (read-only informational entry generated from the live biome list). `Commands`
   has `CommandName` (default `WeakEnemiesIgnoreYou`), the configurable console command name (empty
-  disables the command; one word without spaces; case-insensitive). The old separate
+  disables the command; one word without spaces; registered in lowercase). The old separate
   `ArmorInfoCommand` and `ArmorIngredientsCommand` entries are removed on load by
   `TakeLegacyCommands` (`CommandConfig.RemoveLegacyEntries`). There is no retaliation setting:
   retaliation is active whenever the mod is enabled. The log shows
@@ -735,6 +735,17 @@ the Gale `dev` profile.
   `ConsoleCommand.RunAction`. The command uses the native console rather than Jotunn's
   CommandManager so its name can come from config. It uses `IsCheat=false`, so it works without
   developer commands. `ConsoleCommands` is in `ConsoleCommands.cs`.
+- Vanilla `Terminal.TryRunCommand` matches typed command names without regard to case because it
+  lowercases the first token before the `Terminal.commands` lookup. With JereKuusela's Server
+  Devcommands installed (as in the dev profile), its Harmony prefix
+  `ServerDevcommands.TryRunCommand.Prefix` replaces that lookup: `RunCommand` calls
+  `Terminal.commands.TryGetValue` with the raw first token, without lowercasing, and prints
+  `Unknown command '<token>'. Type 'help' to see a list of valid commands` when the token is not
+  the exact lower-case key (in practice, when it has any uppercase letter; this affects every
+  command, for example `Pos`). The mod's registration stays
+  lower-case and `CommandRules.GetSubcommand` still lowercases the subcommand, so
+  `weakenemiesignoreyou Scores` works; the README and the `CommandName` description tell users to
+  type the command name in lowercase when a mod replaces the console command handling.
 - `[Commands] CommandName` (default `WeakEnemiesIgnoreYou`) is bound in `Awake` and logged in the
   load/reload lines. `TakeLegacyCommands` calls `CommandConfig.RemoveLegacyEntries`, which calls
   `LegacyConfigMigration.RemoveEntriesIfExist` to bind, remove and save the old separate

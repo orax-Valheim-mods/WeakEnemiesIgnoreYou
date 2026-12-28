@@ -95,8 +95,9 @@ default formula.
 ## Console command
 
 One optional console command is available. Its default name is `WeakEnemiesIgnoreYou` (`CommandName`
-in `[Commands]`). It works without developer commands enabled and prints to the in-game console and
-the BepInEx log. It takes these subcommands:
+in `[Commands]`); the console registers it in lowercase (`weakenemiesignoreyou`). It works without
+developer commands enabled and prints to the in-game console and the BepInEx log. It takes these
+subcommands:
 
 - `help`: lists the command and its subcommands.
 - `armorinfo`: prints the final armor biome and its zero-based rank in `BiomeOrder`, the current
@@ -128,14 +129,17 @@ the BepInEx log. It takes these subcommands:
   `WeakEnemiesIgnoreYou armor: ScoreMethod=<method> is not ScoreFormula; ScoreMethod=ScoreFormula must be selected to show formula scores.`
   instead.
 
-Examples: `WeakEnemiesIgnoreYou help`, `WeakEnemiesIgnoreYou armorinfo`,
-`WeakEnemiesIgnoreYou armoringredients`, `WeakEnemiesIgnoreYou biomes`,
-`WeakEnemiesIgnoreYou scorevalues`, `WeakEnemiesIgnoreYou scores`. With no subcommand, or with
+Examples: `weakenemiesignoreyou help`, `weakenemiesignoreyou armorinfo`,
+`weakenemiesignoreyou armoringredients`, `weakenemiesignoreyou biomes`,
+`weakenemiesignoreyou scorevalues`, `weakenemiesignoreyou scores`. With no subcommand, or with
 an unknown subcommand, the command prints an error line (if unknown) and the help. A missing biome
 or rank prints `none` or `-1`; with no local player it prints
-`WeakEnemiesIgnoreYou armor: no local player.` Command name matching is case-insensitive, the name
-must be one word without spaces and can be changed in the config file or disabled by leaving it
-empty.
+`WeakEnemiesIgnoreYou armor: no local player.` The name must be one word without spaces and can be
+changed in the config file or disabled by leaving it empty. The vanilla Valheim console matches the
+typed command name without regard to case, so `WeakEnemiesIgnoreYou scores` also works there; some
+mods that replace the console command handling compare the typed name exactly (for example Server
+Devcommands). With these mods, type the command name in lowercase (default: `weakenemiesignoreyou`).
+Subcommands are always matched without regard to case.
 
 # Installation
 

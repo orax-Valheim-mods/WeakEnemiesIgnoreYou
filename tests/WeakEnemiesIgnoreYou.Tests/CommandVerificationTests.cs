@@ -138,7 +138,7 @@ internal static class CommandVerificationTests
             )
         );
         Check.True(
-            "CommandName description documents subcommands, empty disable and single-word names",
+            "CommandName description documents subcommands, empty disable, single-word names and lowercase typing",
             bindCommandName.Any(i =>
                 i.StringValue != null
                 && i.StringValue.Contains("Console command name", StringComparison.Ordinal)
@@ -157,6 +157,13 @@ internal static class CommandVerificationTests
                 && bindCommandName.Any(i =>
                     i.StringValue != null
                     && i.StringValue.Contains("one word without spaces", StringComparison.Ordinal)
+                )
+                && bindCommandName.Any(i =>
+                    i.StringValue != null
+                    && i.StringValue.Contains(
+                        "registered in lowercase; type it in lowercase in the console",
+                        StringComparison.Ordinal
+                    )
                 )
         );
         Check.True(
